@@ -38,7 +38,7 @@ export type Database = {
       }
     }
     Views: {
-      [_ in never: never
+      [_ in never]: never
     }
     Functions: {
       bump_daily_usage: {
