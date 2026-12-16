@@ -1,0 +1,23 @@
+# Roadmap
+
+- [x] Groq Whisper subtitles (User-Agent header, detailed errors)
+- [x] MP3 / video upload: stable audio decode
+- [x] Automatic pipeline: upload -> subtitles -> render -> MP4 download at the bottom, mini player
+- [x] Export quality: 720p / 1080p / 2K
+- [x] Daily limit of 3, unlimited for admin signed in at /admin
+- [x] Liquid glass dark neon interface
+- [x] Video in the style of the user's reference clip (lyrics typed as code), with the uploaded music
+- [x] Header: Instagram, Telegram channel, personal Telegram icons
+- [x] 20 built-in video color themes with re-render support
+- [x] Admin dashboard: seven-day video totals and active visitor count
+- [x] Telegram: accept audio/video documents even when MIME type is missing
+- [x] Preserve original uploaded audio for download in its original format
+- [x] Add safe filenames and infer common file extensions for Telegram media
+- [x] Reject Telegram Mini App launch signatures with timestamps too far in the future
+- [x] Enforce Telegram download limits even when upstream omits Content-Length
+- [x] Bound Telegram webhook request size and handle malformed staging URLs safely
+- [x] Telegram webhook uses PUBLIC_APP_URL when configured
+- [x] Telegram server integration uses the official Bot API with a server-only bot token
+- [x] Telegram admin setup action: configure webhook and command menu from /admin (requires Cloud secrets and a live verification)
+- [ ] Telegram Mini App end-to-end: verify audio upload, automatic render, and video delivery inside a separate test bot
+- [ ] Add true MP3 re-encoding export (current audio download preserves the uploaded source format)
