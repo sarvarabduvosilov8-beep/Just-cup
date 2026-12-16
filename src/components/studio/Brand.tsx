@@ -1,0 +1,57 @@
+import { Link } from "@tanstack/react-router";
+import { Instagram, MessageCircle, Send } from "lucide-react";
+import type { StudioStatus } from "@/lib/studio/limits";
+
+const SOCIALS = [
+  { label: "Instagram: @justlsarvar", href: "https://instagram.com/justlsarvar", Icon: Instagram },
+  { label: "Telegram kanal: @strywm", href: "https://t.me/strywm", Icon: Send },
+  { label: "Shaxsiy Telegram: @abduvosilovs", href: "https://t.me/abduvosilovs", Icon: MessageCircle },
+] as const;
+
+export function UsageBadge({ status }: { status: StudioStatus }) {
+  return status.isAdmin ? (
+    <span className="btn-neon shrink-0 rounded-full px-3 py-1 text-xs font-semibold">VIP · cheksiz</span>
+  ) : (
+    <span className="glass-soft shrink-0 rounded-full px-3 py-1 font-mono text-xs text-muted-foreground">
+      bugun {Math.min(status.usedToday, status.limit)}/{status.limit}
+    </span>
+  );
+}
+
+export function Brand() {
+  return (
+    <header className="flex items-center justify-between gap-3">
+      <Link to="/" className="flex min-w-0 items-center gap-2.5">
+        <span className="glass grid size-10 shrink-0 place-items-center rounded-2xl">
+          <svg viewBox="0 0 64 64" className="size-6" aria-hidden="true">
+            <path
+              d="M12 20l12 12-12 12"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="7"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            />
+            <rect x="34" y="16" width="16" height="32" rx="3" className="fill-primary" />
+          </svg>
+        </span>
+        <span className="truncate text-lg font-semibold tracking-tight">JustCup</span>
+      </Link>
+      <nav aria-label="Ijtimoiy tarmoqlar" className="flex shrink-0 items-center gap-1.5">
+        {SOCIALS.map((social) => (
+          <a
+            key={social.href}
+            href={social.href}
+            target="_blank"
+            rel="noreferrer"
+            aria-label={social.label}
+            title={social.label}
+            className="glass-soft grid size-10 place-items-center rounded-full text-muted-foreground transition hover:text-foreground"
+          >
+            <social.Icon className="size-[18px]" aria-hidden="true" />
+          </a>
+        ))}
+      </nav>
+    </header>
+  );
+}
