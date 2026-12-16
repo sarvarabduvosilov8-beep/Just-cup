@@ -1,0 +1,104 @@
+import { createServerFn } from "@tanstack/react-start";
+import { z } from "zod";
+import { createMediaUploadTicket, deleteTemporaryMedia, loginAdmin, logoutAdmin, readAdminOverview, readStatus, sendUploadedVideoToTelegram, setupTelegramBot, transcribeUploadedAudio } from "./studio.server";
+import { DAILY_LIMIT, type StudioStatus } from "./studio/limits";
+
+
+export const getStudioStatus = createServerFn({ method: "GET" }).handler(async (): Promise<StudioStatus> => {
+  try {
+    return await readStatus();
+  } catch (error) {
+    console.error("[studio] status failed", error);
+    return { isAdmin: false, usedToday: 0, limit: DAILY_LIMIT };
+  }
+});
+
+export const createMediaUpload = createServerFn({ method: "POST" })
+  .inputValidator((data: unknown) => z.object({
+    kind: z.enum(["audio", "video"]),
+    fileName: z.string().min(1).max(160),
+    contentType: z.string().min(1).max(120),
+    size: z.number().int().positive(),
+    initData: z.string().max(8000).optional(),
+  }).parse(data))
+  .handler(async ({ data }) => createMediaUploadTicket(data));
+
+export const deleteTempMedia = createServerFn({ method: "POST" })
+  .inputValidator((data: unknown) => z.object({ path: z.string().min(1).max(240) }).parse(data))
+  .handler(async ({ data }) => {
+    await deleteTemporaryMedia(data.path);
+    return { ok: true as const };
+  });
+
+export const transcribeAudio = createServerFn({ method: "POST" })
+  .inputValidator((data: unknown) => z.object({ path: z.string().min(1).max(240) }).parse(data))
+  .handler(async ({ data }) => {
+    try {
+      return await transcribeUploadedAudio(data.path);
+    } catch (error) {
+      console.error("[studio] transcribe failed", error);
+      return {
+        ok: false as const,
+        error: "Serverda audio faylni qayta ishlashda xatolik yuz berdi.",
+        detail: null,
+        limitReached: false,
+      };
+    }
+  });
+
+export const adminLogin = createServerFn({ method: "POST" })
+  .inputValidator((data: unknown) => z.object({ password: z.string().min(1).max(200) }).parse(data))
+  .handler(async ({ data }) => {
+    try {
+      return await loginAdmin(data.password);
+    } catch (error) {
+      console.error("[studio] login failed", error);
+      return { ok: false as const, error: "Kirishda xatolik yuz berdi. Qayta urinib ko‘ring." };
+    }
+  });
+
+export const adminLogout = createServerFn({ method: "POST" }).handler(async () => {
+  await logoutAdmin();
+  return { ok: true as const };
+});
+
+export const sendToTelegram = createServerFn({ method: "POST" })
+  .inputValidator((data: unknown) => z.object({
+    path: z.string().min(1).max(240),
+    initData: z.string().min(1).max(8000),
+    title: z.string().max(60),
+    width: z.coerce.number().int().min(1).max(4000),
+    height: z.coerce.number().int().min(1).max(4000),
+  }).parse(data))
+  .handler(async ({ data }) => {
+    try {
+      return await sendUploadedVideoToTelegram(data);
+    } catch (error) {
+      console.error("[studio] telegram send failed", error);
+      return { ok: false as const, error: "Botga yuborishda xatolik yuz berdi.", detail: null };
+    }
+  });
+
+export const configureTelegramBot = createServerFn({ method: "POST" }).handler(async () => {
+  try {
+    return await setupTelegramBot();
+  } catch (error) {
+    console.error("[studio] Telegram setup failed", error);
+    return {
+      ok: false as const,
+      error: "Telegram botni sozlashda kutilmagan xatolik yuz berdi.",
+      detail: error instanceof Error ? error.message : null,
+      commandsConfigured: false,
+    };
+  }
+});
+
+
+export const getAdminOverview = createServerFn({ method: "GET" }).handler(async () => {
+  try {
+    return { ok: true as const, data: await readAdminOverview() };
+  } catch (error) {
+    console.error("[studio] admin overview failed", error);
+    return { ok: false as const, error: "Statistikani yuklab bo‘lmadi." };
+  }
+});
