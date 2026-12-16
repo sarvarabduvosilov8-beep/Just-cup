@@ -1,0 +1,196 @@
+import { describe, expect, it } from "vitest";
+import { buildCodeLines } from "@/lib/studio/code-lines";
+import { DAILY_LIMIT, canCreateVideo } from "@/lib/studio/limits";
+import { QUALITY_PRESETS } from "@/lib/studio/quality";
+
+describe("daily limit", () => {
+  it("lets a visitor create 3 videos a day and blocks the 4th", () => {
+    expect(DAILY_LIMIT).toBe(3);
+    expect(canCreateVideo({ isAdmin: false, usedToday: 2 })).toBe(true);
+    expect(canCreateVideo({ isAdmin: false, usedToday: 3 })).toBe(false);
+  });
+
+  it("never limits an admin", () => {
+    expect(canCreateVideo({ isAdmin: true, usedToday: 500 })).toBe(true);
+  });
+});
+
+describe("export quality", () => {
+  it("offers 720p, 1080p and 2K vertical sizes", () => {
+    expect(QUALITY_PRESETS.map((q) => [q.id, q.width, q.height])).toEqual([
+      ["720p", 720, 1280],
+      ["1080p", 1080, 1920],
+      ["2k", 1440, 2560],
+    ]);
+  });
+});
+
+describe("lyrics as code", () => {
+  it("writes a lyric line as a method chain", () => {
+    const text = (words: string[]) => {
+      const timed = words.map((w, i) => ({ text: w, start: 10 + i * 0.3, end: 10.25 + i * 0.3 }));
+      // line 0 is always a comment, so put a one-word line in front
+      const lines = buildCodeLines([{ text: "Hey.", start: 0, end: 0.3 }, ...timed]);
+      return lines.map((l) => l.pieces.map((p) => p.chars.join("")).join(""));
+    };
+    expect(text(["how", "can", "we", "go", "back", "to"])).toEqual(["// hey.", "how.canWe.goBack(to);"]);
+  });
+});
+
+describe("telegram launch data", () => {
+  it("accepts data signed by Telegram's key and rejects tampered data", async () => {
+    const { dataCheckString, verifyInitData } = await import("@/lib/studio/telegram-init-data");
+    const botId = 42;
+    const keys = (await crypto.subtle.generateKey({ name: "Ed25519" }, true, ["sign", "verify"])) as CryptoKeyPair;
+    const publicHex = Buffer.from(await crypto.subtle.exportKey("raw", keys.publicKey)).toString("hex");
+    const now = Date.now();
+    const params = new URLSearchParams({
+      auth_date: String(Math.floor(now / 1000)),
+      user: JSON.stringify({ id: 777, first_name: "A" }),
+      query_id: "q1",
+    });
+    const signature = await crypto.subtle.sign(
+      "Ed25519",
+      keys.privateKey,
+      new TextEncoder().encode(dataCheckString(params.toString(), botId)),
+    );
+    params.set("signature", Buffer.from(signature).toString("base64url"));
+    params.set("hash", "abc");
+
+    expect(await verifyInitData(params.toString(), botId, publicHex, now)).toBe(777);
+    const forged = new URLSearchParams(params);
+    forged.set("user", JSON.stringify({ id: 999 }));
+    expect(await verifyInitData(forged.toString(), botId, publicHex, now)).toBeNull();
+    expect(await verifyInitData(params.toString(), botId, publicHex, now + 2 * 86_400_000)).toBeNull();
+    expect(await verifyInitData(params.toString(), botId, publicHex, now - 10 * 60_000)).toBeNull();
+  });
+});
+
+describe("telegram bot replies", () => {
+  const app = "https://example.test/";
+  const chat = { id: 5, type: "private" };
+
+  it("answers a song with a button that opens the studio with that song", async () => {
+    const { replyForUpdate } = await import("@/lib/studio/bot-replies");
+    const reply = replyForUpdate({ message: { chat, audio: { file_id: "AbC_123-xyz", file_size: 1000, title: "My Song" } } }, app);
+    const button = reply?.reply_markup?.inline_keyboard[0]?.[0];
+    expect(button && "web_app" in button ? button.web_app.url : null).toBe(`${app}?tgfile=AbC_123-xyz&tgname=My%20Song`);
+  });
+
+  it("does not offer files over 20 MB, and stays silent in groups", async () => {
+    const { replyForUpdate } = await import("@/lib/studio/bot-replies");
+    const big = replyForUpdate({ message: { chat, audio: { file_id: "AbC_123-xyz", file_size: 21 * 1024 * 1024 } } }, app);
+    expect(JSON.stringify(big)).not.toContain("tgfile");
+    expect(replyForUpdate({ message: { chat: { id: 5, type: "group" }, text: "/start" } }, app)).toBeNull();
+  });
+
+  it("opens the studio on /start", async () => {
+    const { replyForUpdate } = await import("@/lib/studio/bot-replies");
+    const reply = replyForUpdate({ message: { chat, text: "/start" } }, app);
+    expect(reply?.reply_markup?.inline_keyboard[0]?.[0]).toEqual({ text: "🚀 Studiyani ochish", web_app: { url: app } });
+  });
+});
+
+describe("video themes", () => {
+  it("provides 20 distinct built-in visual themes", async () => {
+    const { VIDEO_THEMES, DEFAULT_THEME, getTheme } = await import("@/lib/studio/themes");
+    expect(VIDEO_THEMES).toHaveLength(20);
+    expect(new Set(VIDEO_THEMES.map((theme) => theme.id)).size).toBe(20);
+    expect(getTheme(DEFAULT_THEME).id).toBe("neon-red");
+  });
+
+  it("uses the default theme when an unknown value is passed", async () => {
+    const { getTheme } = await import("@/lib/studio/themes");
+    expect(getTheme("not-a-theme" as never).id).toBe("neon-red");
+  });
+});
+
+it("accepts audio and video documents by filename when Telegram omits MIME type", async () => {
+  const { replyForUpdate } = await import("@/lib/studio/bot-replies");
+  const reply = replyForUpdate(
+    { message: { chat: { id: 9, type: "private" }, document: { file_id: "document_file_id_123", file_name: "track.mp3" } } },
+    "https://example.test/",
+  );
+  expect(reply?.text).toContain("Qabul qildim");
+  expect(reply?.reply_markup?.inline_keyboard[0]?.[0]).toEqual({
+    text: "🎬 Videoni yasash",
+    web_app: { url: "https://example.test/?tgfile=document_file_id_123&tgname=track.mp3" },
+  });
+});
+
+
+describe("telegram media filenames", () => {
+  it("adds an audio extension when Telegram only provides a track title", async () => {
+    const { replyForUpdate } = await import("@/lib/studio/bot-replies");
+    const reply = replyForUpdate(
+      { message: { chat: { id: 12, type: "private" }, audio: { file_id: "audio_file_12345", title: "My Track", mime_type: "audio/mpeg" } } },
+      "https://example.test/",
+    );
+    const button = reply?.reply_markup?.inline_keyboard[0]?.[0];
+    expect(button && "web_app" in button ? button.web_app.url : "").toContain("tgname=My%20Track.mp3");
+  });
+
+  it("sanitizes document filenames before putting them in the Mini App URL", async () => {
+    const { replyForUpdate } = await import("@/lib/studio/bot-replies");
+    const reply = replyForUpdate(
+      { message: { chat: { id: 12, type: "private" }, document: { file_id: "audio_file_12345", file_name: "../../bad name.mp3", mime_type: "audio/mpeg" } } },
+      "https://example.test/",
+    );
+    const button = reply?.reply_markup?.inline_keyboard[0]?.[0];
+    const url = button && "web_app" in button ? button.web_app.url : "";
+    expect(url).toContain("tgname=..-..-bad%20name.mp3");
+    expect(url).not.toContain("%2F");
+  });
+});
+
+
+describe("bounded Telegram downloads", () => {
+  it("rejects a response whose declared size is over the limit", async () => {
+    const { boundedTelegramDownload } = await import("@/lib/telegram-bot.server");
+    const response = await boundedTelegramDownload(
+      new Response("12345", { headers: { "content-length": "5" } }),
+      4,
+    );
+    expect(response.status).toBe(413);
+  });
+
+  it("enforces the limit when Content-Length is missing", async () => {
+    const { boundedTelegramDownload } = await import("@/lib/telegram-bot.server");
+    const response = await boundedTelegramDownload(new Response("12345"), 4);
+    expect(response.status).toBe(413);
+  });
+
+  it("returns a small file with private cache headers", async () => {
+    const { boundedTelegramDownload } = await import("@/lib/telegram-bot.server");
+    const response = await boundedTelegramDownload(
+      new Response("song", { headers: { "content-type": "audio/mpeg" } }),
+      8,
+    );
+    expect(response.status).toBe(200);
+    expect(response.headers.get("cache-control")).toBe("private, no-store");
+    expect(response.headers.get("content-type")).toBe("audio/mpeg");
+    expect(await response.text()).toBe("song");
+  });
+});
+
+
+describe("Telegram bot command and file identifiers", () => {
+  it("recognizes commands addressed to the bot username", async () => {
+    const { replyForUpdate } = await import("@/lib/studio/bot-replies");
+    const reply = replyForUpdate(
+      { message: { chat: { id: 5, type: "private" }, text: "/start@justcup_stage_test_bot" } },
+      "https://example.test/",
+    );
+    expect(reply?.text).toContain("Men JustCup");
+  });
+
+  it("URL-encodes opaque Telegram file identifiers", async () => {
+    const { replyForUpdate } = await import("@/lib/studio/bot-replies");
+    const reply = replyForUpdate(
+      { message: { chat: { id: 5, type: "private" }, audio: { file_id: "file+id=with/chars_123", title: "Track" } } },
+      "https://example.test/",
+    );
+    const button = reply?.reply_markup?.inline_keyboard[0]?.[0];
+    expect(button && "web_app" in button ? button.web_app.url : "").toContain("tgfile=file%2Bid%3Dwith%2Fchars_123");
+  });
+});

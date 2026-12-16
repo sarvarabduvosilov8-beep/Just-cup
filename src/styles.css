@@ -1,0 +1,192 @@
+/*
+ * Tailwind v4 entry: config lives here, with no tailwind.config.js or PostCSS plugin.
+ * - Keep every @import in this top block, above @theme and the rest of the file. Install an
+ *   npm package before @importing its CSS. Never @import a remote URL (web fonts, CDN CSS): the
+ *   build resolves @import from the filesystem. Load those with a <link> in the head() of
+ *   src/routes/__root.tsx and name the family in a --font-* token in @theme inline below.
+ */
+@import "tailwindcss" source(none);
+@source "../src";
+@import "tw-animate-css";
+
+@custom-variant dark (&:is(.dark *));
+
+/*
+ * Design system definition.
+ *
+ * The design lives in this file: oklch color tokens on the shadcn variables
+ * (--background, --foreground, --primary, --secondary, --muted, --accent, ...) plus
+ * new tokens as needed, font tokens, and custom styles and animations.
+ *
+ * The @theme inline block maps CSS custom properties to Tailwind utility
+ * classes (e.g. --color-primary -> bg-primary, text-primary).
+ *
+ * The :root and .dark blocks define the actual color values using oklch.
+ * All colors MUST use oklch format.
+ *
+ * To add a new semantic color:
+ * 1. Add the variable to :root (light value) and .dark (dark value)
+ * 2. Register it in @theme inline as --color-<name>: var(--<name>)
+ */
+
+@theme inline {
+  --radius-sm: calc(var(--radius) - 4px);
+  --radius-md: calc(var(--radius) - 2px);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) + 4px);
+  --radius-2xl: calc(var(--radius) + 8px);
+  --radius-3xl: calc(var(--radius) + 12px);
+  --radius-4xl: calc(var(--radius) + 16px);
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-destructive-foreground: var(--destructive-foreground);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+  --color-ring-offset-background: var(--background);
+  --color-chart-1: var(--chart-1);
+  --color-chart-2: var(--chart-2);
+  --color-chart-3: var(--chart-3);
+  --color-chart-4: var(--chart-4);
+  --color-chart-5: var(--chart-5);
+  --color-sidebar: var(--sidebar);
+  --color-sidebar-foreground: var(--sidebar-foreground);
+  --color-sidebar-primary: var(--sidebar-primary);
+  --color-sidebar-primary-foreground: var(--sidebar-primary-foreground);
+  --color-sidebar-accent: var(--sidebar-accent);
+  --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
+  --color-sidebar-border: var(--sidebar-border);
+  --color-sidebar-ring: var(--sidebar-ring);
+  --color-glow: var(--glow);
+  --color-glow-violet: var(--glow-violet);
+  --color-glow-cyan: var(--glow-cyan);
+  --color-success: var(--success);
+  --font-sans: "Sora", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+/* JustCup is dark-only: deep black glass with a red neon accent, matching the videos it makes. */
+:root {
+  color-scheme: dark;
+  --radius: 1.25rem;
+  --background: oklch(0.12 0.015 285);
+  --foreground: oklch(0.97 0.005 285);
+  --card: oklch(1 0 0 / 6%);
+  --card-foreground: oklch(0.97 0.005 285);
+  --popover: oklch(0.18 0.02 285);
+  --popover-foreground: oklch(0.97 0.005 285);
+  --primary: oklch(0.64 0.25 20);
+  --primary-foreground: oklch(0.99 0 0);
+  --secondary: oklch(1 0 0 / 8%);
+  --secondary-foreground: oklch(0.97 0.005 285);
+  --muted: oklch(1 0 0 / 6%);
+  --muted-foreground: oklch(0.74 0.02 285);
+  --accent: oklch(1 0 0 / 10%);
+  --accent-foreground: oklch(0.97 0.005 285);
+  --destructive: oklch(0.7 0.19 25);
+  --destructive-foreground: oklch(0.99 0 0);
+  --success: oklch(0.82 0.17 155);
+  --border: oklch(1 0 0 / 13%);
+  --input: oklch(1 0 0 / 16%);
+  --ring: oklch(0.64 0.25 20);
+  --glow: oklch(0.64 0.25 20);
+  --glow-violet: oklch(0.55 0.25 295);
+  --glow-cyan: oklch(0.75 0.14 215);
+  --gradient-primary: linear-gradient(135deg, oklch(0.7 0.24 25), oklch(0.56 0.26 10));
+  --shadow-neon: 0 0 0 1px oklch(1 0 0 / 14%) inset, 0 12px 40px -8px color-mix(in oklab, var(--glow) 65%, transparent);
+  --shadow-glass: inset 0 1px 0 oklch(1 0 0 / 20%), inset 0 -1px 0 oklch(1 0 0 / 4%), 0 24px 60px -24px oklch(0 0 0 / 80%);
+  --chart-1: var(--primary);
+  --chart-2: var(--glow-violet);
+  --chart-3: var(--glow-cyan);
+  --chart-4: var(--success);
+  --chart-5: var(--muted-foreground);
+  --sidebar: var(--background);
+  --sidebar-foreground: var(--foreground);
+  --sidebar-primary: var(--primary);
+  --sidebar-primary-foreground: var(--primary-foreground);
+  --sidebar-accent: var(--accent);
+  --sidebar-accent-foreground: var(--accent-foreground);
+  --sidebar-border: var(--border);
+  --sidebar-ring: var(--ring);
+}
+
+@layer base {
+  * {
+    border-color: var(--color-border);
+  }
+
+  body {
+    background-color: var(--color-background);
+    color: var(--color-foreground);
+    font-family: var(--font-sans);
+    -webkit-font-smoothing: antialiased;
+  }
+}
+
+/* Frosted "liquid glass" surface */
+@utility glass {
+  background: linear-gradient(160deg, oklch(1 0 0 / 11%), oklch(1 0 0 / 3%) 55%, oklch(1 0 0 / 6%));
+  backdrop-filter: blur(40px) saturate(170%);
+  border: 1px solid var(--border);
+  box-shadow: var(--shadow-glass);
+}
+
+@utility glass-soft {
+  background: oklch(1 0 0 / 5%);
+  backdrop-filter: blur(24px) saturate(150%);
+  border: 1px solid oklch(1 0 0 / 9%);
+}
+
+@utility btn-neon {
+  background: var(--gradient-primary);
+  color: var(--primary-foreground);
+  box-shadow: var(--shadow-neon);
+  transition: transform 0.15s ease, filter 0.15s ease;
+  &:hover {
+    filter: brightness(1.1);
+  }
+  &:active {
+    transform: scale(0.98);
+  }
+}
+
+/* Page backdrop: slow neon blobs behind the glass */
+@utility neon-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  overflow: hidden;
+  background:
+    radial-gradient(60% 40% at 15% 0%, color-mix(in oklab, var(--glow) 38%, transparent), transparent 70%),
+    radial-gradient(55% 40% at 100% 30%, color-mix(in oklab, var(--glow-violet) 34%, transparent), transparent 70%),
+    radial-gradient(60% 45% at 30% 100%, color-mix(in oklab, var(--glow-cyan) 20%, transparent), transparent 70%),
+    var(--background);
+}
+
+@keyframes caret-blink {
+  0%, 55% { opacity: 1; }
+  56%, 100% { opacity: 0; }
+}
+
+@utility caret {
+  display: inline-block;
+  width: 0.55em;
+  height: 1.05em;
+  vertical-align: -0.15em;
+  background: var(--primary);
+  box-shadow: 0 0 18px var(--glow);
+  animation: caret-blink 1.1s steps(1) infinite;
+}
