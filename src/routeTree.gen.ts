@@ -72,7 +72,7 @@ export interface FileRouteTypes {
     | '/api/tg-file'
     | '/api/public/tg-diag'
     | '/api/public/telegram/webhook'
-  fileRoutesByTo: FileRoutesTo
+  fileRoutesByTo: FileRoutesByTo
   to:
     | '/'
     | '/admin'

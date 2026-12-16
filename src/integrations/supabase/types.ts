@@ -38,7 +38,7 @@ export type Database = {
       }
     }
     Views: {
-      [_ in never]: never
+      [_ in never: never
     }
     Functions: {
       bump_daily_usage: {
@@ -167,8 +167,10 @@ export type CompositeTypes<
 > = PublicCompositeTypeNameOrOptions extends {
   schema: keyof DatabaseWithoutInternals
 }
-  ? DatabaseWithoutInternals[DefaultSchemaNameOrOptions["schema"]]["CompositeTypes"][CompositeTypeName]
-  : never
+  ? DatabaseWithoutInternals[PublicCompositeTypeNameOrOptions["schema"]]["CompositeTypes"][CompositeTypeName]
+  : PublicCompositeTypeNameOrOptions extends keyof DefaultSchema["CompositeTypes"]
+    ? DefaultSchema["CompositeTypes"][PublicCompositeTypeNameOrOptions]
+    : never
 
 export const Constants = {
   public: {
