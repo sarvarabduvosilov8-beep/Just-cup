@@ -1,0 +1,451 @@
+// Browser-only: draws the "lyrics typed as code" film frame by frame and encodes it to MP4.
+import {
+  AudioBufferSource,
+  BufferTarget,
+  CanvasSource,
+  Mp4OutputFormat,
+  Output,
+  getFirstEncodableAudioCodec,
+  getFirstEncodableVideoCodec,
+} from "mediabunny";
+import { StudioError } from "./audio";
+import { visibleChars, type CodeLine, type Role } from "./code-lines";
+import { DEFAULT_THEME, getTheme, type ThemeId } from "./themes";
+
+export type RenderOptions = {
+  audio: AudioBuffer;
+  lines: CodeLine[];
+  title: string;
+  width: number;
+  height: number;
+  bitrate: number;
+  onProgress: (fraction: number) => void;
+  signal?: AbortSignal;
+  theme?: ThemeId;
+};
+
+const FPS = 30;
+const MONO = '"JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace';
+
+const LINE_ALPHA = [1, 0.95, 0.72, 0.52, 0.38, 0.26, 0.16];
+const LINE_BLUR = [0, 0, 1.6, 3.2, 4.6, 6, 7];
+const ANCHORS = [0.27, 0.21, 0.34, 0.24];
+
+function slug(title: string): string {
+  const s = title.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "_").replace(/^_+|_+$/g, "");
+  return (s || "song").slice(0, 18);
+}
+
+function makeGrain(): HTMLCanvasElement {
+  const size = 256;
+  const canvas = document.createElement("canvas");
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return canvas;
+  const image = ctx.createImageData(size, size);
+  let seed = 1234567;
+  for (let i = 0; i < image.data.length; i += 4) {
+    seed = (seed * 1664525 + 1013904223) >>> 0;
+    const v = seed >>> 24;
+    image.data[i] = v;
+    image.data[i + 1] = v;
+    image.data[i + 2] = v;
+    image.data[i + 3] = 255;
+  }
+  ctx.putImageData(image, 0, 0);
+  return canvas;
+}
+
+function roundRect(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, r: number) {
+  ctx.beginPath();
+  if (typeof ctx.roundRect === "function") ctx.roundRect(x, y, w, h, r);
+  else ctx.rect(x, y, w, h);
+}
+
+function createPainter(canvas: HTMLCanvasElement, lines: CodeLine[], title: string, duration: number, themeId: ThemeId) {
+  const theme = getTheme(themeId);
+  const colors: Record<Role, string> = {
+    comment: theme.muted, first: theme.text, plain: theme.text, arg: theme.argument, pronoun: theme.accent, punct: theme.punctuation,
+  };
+  const context = canvas.getContext("2d", { alpha: false });
+  if (!context) throw new StudioError("Brauzer video chizishni qo‘llab-quvvatlamadi.", "canvas 2d context yo‘q");
+  const ctx: CanvasRenderingContext2D = context;
+  const W = canvas.width;
+  const H = canvas.height;
+  const u = W / 720;
+  const font = 62 * u;
+  const lineH = 118 * u;
+  ctx.font = `700 ${font}px ${MONO}`;
+  const charW = ctx.measureText("M").width;
+  const canBlur = "filter" in ctx;
+  const grain = makeGrain();
+  const tab = `${slug(title)}.js`;
+  const lastEnd = lines[lines.length - 1]?.end ?? 0;
+  const cardStart = Math.max(lastEnd + 2.4, duration - 3);
+  const hasCard = cardStart < duration - 0.6;
+
+  let camX = -0.13 * W;
+  let camY = -(ANCHORS[0] ?? 0.27) * H;
+  let started = false;
+
+  const pad = Math.ceil(30 * u);
+  type CachedLine = { typed: number; sharp: HTMLCanvasElement; blurred: Map<number, HTMLCanvasElement> };
+  const cache = new Map<number, CachedLine>();
+
+  function newCanvas(width: number, height: number) {
+    const c = document.createElement("canvas");
+    c.width = Math.max(1, Math.ceil(width));
+    c.height = Math.max(1, Math.ceil(height));
+    const c2d = c.getContext("2d");
+    if (!c2d) throw new StudioError("Brauzer video chizishni qo‘llab-quvvatlamadi.", "canvas 2d context yo‘q");
+    return { c, c2d };
+  }
+
+  // Lines are drawn once (with their glow) and reused every frame; only the typed line is redrawn per character.
+  function lineBitmap(index: number, line: CodeLine, count: number, dist: number): HTMLCanvasElement {
+    let entry = cache.get(index);
+    if (!entry || entry.typed !== count) {
+      const { c, c2d } = newCanvas((count + 1) * charW + pad * 2, lineH + pad * 2);
+      c2d.font = `700 ${font}px ${MONO}`;
+      c2d.textBaseline = "middle";
+      let col = 0;
+      let left = count;
+      for (const piece of line.pieces) {
+        if (left <= 0) break;
+        const n = Math.min(left, piece.chars.length);
+        const color = colors[piece.role];
+        c2d.fillStyle = color;
+        c2d.shadowColor = color;
+        c2d.shadowBlur = 14 * u;
+        c2d.fillText(piece.chars.slice(0, n).join(""), pad + col * charW, c.height / 2);
+        col += n;
+        left -= n;
+      }
+      entry = { typed: count, sharp: c, blurred: new Map() };
+      cache.set(index, entry);
+      for (const key of cache.keys()) if (key < index - 8) cache.delete(key);
+    }
+    const blur = (LINE_BLUR[dist] ?? 7) * u;
+    if (blur <= 0 || !canBlur) return entry.sharp;
+    let soft = entry.blurred.get(dist);
+    if (!soft) {
+      const { c, c2d } = newCanvas(entry.sharp.width, entry.sharp.height);
+      c2d.filter = `blur(${blur.toFixed(1)}px)`;
+      c2d.drawImage(entry.sharp, 0, 0);
+      soft = c;
+      entry.blurred.set(dist, soft);
+    }
+    return soft;
+  }
+
+  function cursorSprite(lit: boolean): HTMLCanvasElement {
+    const tagW = font * 0.66;
+    const tagH = font * 0.44;
+    const { c, c2d } = newCanvas(tagW + pad * 2, font * 1.08 + tagH + 2 * u + pad * 2);
+    c2d.fillStyle = theme.accent;
+    if (lit) {
+      c2d.shadowColor = theme.accent;
+      c2d.shadowBlur = 26 * u;
+      c2d.fillRect(pad, pad + tagH + 2 * u, charW * 0.62, font * 1.08);
+      c2d.shadowBlur = 0;
+    }
+    c2d.beginPath();
+    if (typeof c2d.roundRect === "function") c2d.roundRect(pad - tagW * 0.18, pad, tagW, tagH, 5 * u);
+    else c2d.rect(pad - tagW * 0.18, pad, tagW, tagH);
+    c2d.fill();
+    c2d.fillStyle = "#3a0009";
+    c2d.font = `700 ${font * 0.27}px ${MONO}`;
+    c2d.textAlign = "center";
+    c2d.textBaseline = "middle";
+    c2d.fillText("me", pad - tagW * 0.18 + tagW / 2, pad + tagH / 2);
+    return c;
+  }
+  const cursorOn = cursorSprite(true);
+  const cursorOff = cursorSprite(false);
+
+  function typed(line: CodeLine, t: number): number {
+    let n = 0;
+    for (const piece of line.pieces) n += visibleChars(piece, t);
+    return n;
+  }
+
+  function currentIndex(t: number): number {
+    let index = 0;
+    for (let i = 0; i < lines.length; i++) {
+      const line = lines[i];
+      if (line && line.start <= t) index = i;
+      else break;
+    }
+    return index;
+  }
+
+  function drawScene(t: number, cx: number, cy: number, cur: number, weight = 1) {
+    const alpha = (value: number) => {
+      ctx.globalAlpha = value * weight;
+    };
+    alpha(1);
+    const curLine = lines[cur];
+    const curTyped = curLine ? typed(curLine, t) : 0;
+
+    // editor tab
+    const tabY = -2.7 * lineH - cy;
+    if (tabY > -lineH && tabY < H) {
+      ctx.fillStyle = theme.accent;
+      alpha(0.7);
+      ctx.fillRect(-0.6 * charW - cx, tabY - 0.5 * lineH, charW * 9, 3 * u);
+      alpha(0.55);
+      ctx.fillStyle = "#f2c94c";
+      ctx.fillRect(-0.3 * charW - cx, tabY - 0.16 * font, 0.3 * font, 0.3 * font);
+      ctx.fillStyle = "#c9ced9";
+      ctx.font = `500 ${font * 0.52}px ${MONO}`;
+      ctx.fillText(tab, 0.5 * charW - cx, tabY);
+      alpha(1);
+    }
+
+    // active line bar
+    ctx.fillStyle = "rgba(255,255,255,0.06)";
+    ctx.fillRect(-0.7 * charW - cx, cur * lineH - cy - lineH * 0.46, W * 4, lineH * 0.92);
+
+    for (let i = Math.max(0, cur - 6); i <= cur; i++) {
+      const line = lines[i];
+      if (!line) continue;
+      const dist = cur - i;
+      const y = i * lineH - cy;
+      if (y < -lineH || y > H + lineH) continue;
+      alpha(LINE_ALPHA[dist] ?? 0.16);
+      ctx.font = `500 ${font * 0.5}px ${MONO}`;
+      ctx.fillStyle = "rgba(255,255,255,0.3)";
+      ctx.textAlign = "right";
+      ctx.fillText(String(i + 1), -1.5 * charW - cx, y);
+      ctx.textAlign = "left";
+      const bitmap = lineBitmap(i, line, dist === 0 ? curTyped : line.length, dist);
+      ctx.drawImage(bitmap, -pad - cx, y - bitmap.height / 2);
+    }
+    alpha(1);
+
+    // cursor with its "me" tag
+    const cursorX = curTyped * charW + 0.12 * charW - cx;
+    const cursorY = cur * lineH - cy;
+    const typing = curLine ? t <= curLine.end + 0.5 : false;
+    const sprite = typing || t % 1 < 0.6 ? cursorOn : cursorOff;
+    ctx.drawImage(sprite, cursorX - pad, cursorY - font * 0.56 - (pad + font * 0.44 + 2 * u));
+
+    // closing toast
+    const toastAt = lastEnd + 0.9;
+    if (lines.length > 0 && t > toastAt) {
+      const a = Math.min(1, (t - toastAt) / 0.4);
+      const x = 0.4 * charW - cx;
+      const y = cur * lineH - cy + lineH * 0.62 + (1 - a) * 14 * u;
+      const w = charW * 13.2;
+      const h = lineH * 1.12;
+      alpha(a);
+      ctx.fillStyle = "rgba(22,22,26,0.92)";
+      roundRect(ctx, x, y, w, h, 14 * u);
+      ctx.fill();
+      ctx.strokeStyle = "rgba(255,255,255,0.14)";
+      ctx.lineWidth = 1.5 * u;
+      ctx.stroke();
+      ctx.font = `500 ${font * 0.4}px ${MONO}`;
+      ctx.fillStyle = "rgba(255,255,255,0.42)";
+      ctx.fillText("● live share", x + 0.5 * charW, y + h * 0.3);
+      ctx.textAlign = "right";
+      ctx.fillText("now", x + w - 0.5 * charW, y + h * 0.3);
+      ctx.textAlign = "left";
+      ctx.font = `700 ${font * 0.54}px ${MONO}`;
+      ctx.fillStyle = "#f1f3f8";
+      ctx.fillText("you left the session.", x + 0.5 * charW, y + h * 0.68);
+      alpha(1);
+    }
+  }
+
+  function drawCard(alpha: number) {
+    ctx.globalAlpha = alpha;
+    ctx.fillStyle = theme.background;
+    ctx.fillRect(0, 0, W, H);
+    const cx = W / 2;
+    const cy = H * 0.52;
+    const r = W * 0.19;
+    const halo = ctx.createRadialGradient(cx, cy, r * 0.6, cx, cy, r * 3.2);
+    halo.addColorStop(0, theme.glow);
+    halo.addColorStop(1, "rgba(255,45,70,0)");
+    ctx.fillStyle = halo;
+    ctx.fillRect(0, 0, W, H);
+    ctx.fillStyle = theme.accent;
+    ctx.beginPath();
+    ctx.arc(cx, cy, r, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = "rgba(40,0,6,0.55)";
+    ctx.lineWidth = 3 * u;
+    ctx.beginPath();
+    ctx.arc(cx, cy, r * 0.84, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.fillStyle = "#2a0006";
+    const bars = [0.3, 0.62, 1, 0.74, 0.42];
+    bars.forEach((b, i) => {
+      const bw = r * 0.13;
+      const bh = r * 0.9 * b;
+      roundRect(ctx, cx + (i - 2) * bw * 1.7 - bw / 2, cy - bh / 2, bw, bh, bw / 2);
+      ctx.fill();
+    });
+    const label = [...title.toUpperCase().slice(0, 20)];
+    ctx.font = `700 ${font * 0.42}px ${MONO}`;
+    ctx.fillStyle = "rgba(255,255,255,0.42)";
+    ctx.textAlign = "center";
+    const step = font * 0.42;
+    label.forEach((ch, i) => ctx.fillText(ch, cx + (i - (label.length - 1) / 2) * step, cy + r * 1.75));
+    ctx.font = `500 ${font * 0.24}px ${MONO}`;
+    ctx.fillStyle = "rgba(255,255,255,0.22)";
+    ctx.fillText("made with justcup", cx, cy + r * 2.05);
+    ctx.textAlign = "left";
+    ctx.globalAlpha = 1;
+  }
+
+  return function paint(t: number, frame: number) {
+    const cur = currentIndex(t);
+    const line = lines[cur];
+    const anchor = ANCHORS[Math.floor(cur / 4) % ANCHORS.length] ?? 0.27;
+    const targetX = Math.max(-0.13 * W, (line ? typed(line, t) : 0) * charW - 0.62 * W);
+    const targetY = cur * lineH - anchor * H;
+    const prevX = camX;
+    const prevY = camY;
+    if (!started) {
+      camX = targetX;
+      camY = targetY;
+      started = true;
+    } else {
+      camX += (targetX - camX) * (1 - Math.exp(-5 / FPS));
+      camY += (targetY - camY) * (1 - Math.exp(-7 / FPS));
+    }
+    const speed = Math.hypot(camX - prevX, camY - prevY);
+
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.globalAlpha = 1;
+    ctx.globalCompositeOperation = "source-over";
+    ctx.fillStyle = theme.background;
+    ctx.fillRect(0, 0, W, H);
+    ctx.textBaseline = "middle";
+
+    const rot = Math.sin(t * 0.4) * 0.035 + Math.sin(t * 0.17 + 1) * 0.02;
+    const zoom = 1.05 + 0.05 * Math.sin(t * 0.23);
+    const px = W / 2;
+    const py = H * 0.3;
+    ctx.translate(px, py);
+    ctx.rotate(rot);
+    ctx.scale(zoom, zoom);
+    ctx.translate(-px, -py);
+
+    if (speed > 12 * u) {
+      // whip between lines: average a few camera positions for motion blur
+      const samples = 5;
+      ctx.globalCompositeOperation = "lighter";
+      for (let k = 1; k <= samples; k++) {
+        const f = k / samples;
+        drawScene(t, prevX + (camX - prevX) * f, prevY + (camY - prevY) * f, cur, 1 / samples);
+      }
+      ctx.globalCompositeOperation = "source-over";
+    } else {
+      drawScene(t, camX, camY, cur);
+    }
+
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    const vignette = ctx.createRadialGradient(W / 2, H * 0.3, W * 0.25, W / 2, H * 0.36, H * 0.72);
+    vignette.addColorStop(0, "rgba(0,0,0,0)");
+    vignette.addColorStop(1, "rgba(0,0,0,0.9)");
+    ctx.fillStyle = vignette;
+    ctx.fillRect(0, 0, W, H);
+
+    if (hasCard && t > cardStart) drawCard(Math.min(1, (t - cardStart) / 0.6));
+
+    ctx.globalAlpha = 0.045;
+    const ox = (frame * 73) % 256;
+    const oy = (frame * 151) % 256;
+    const tile = 256 * Math.max(1, Math.round(u));
+    for (let y = -oy; y < H; y += tile) {
+      for (let x = -ox; x < W; x += tile) ctx.drawImage(grain, x, y, tile, tile);
+    }
+    ctx.globalAlpha = 1;
+  };
+}
+
+function sliceAudio(audio: AudioBuffer, from: number, to: number, channels: number): AudioBuffer {
+  const out = new AudioBuffer({ length: to - from, numberOfChannels: channels, sampleRate: audio.sampleRate });
+  for (let c = 0; c < channels; c++) {
+    out.copyToChannel(audio.getChannelData(Math.min(c, audio.numberOfChannels - 1)).subarray(from, to), c);
+  }
+  return out;
+}
+
+export async function renderVideo(options: RenderOptions): Promise<Blob> {
+  const { audio, width, height, bitrate, onProgress, signal } = options;
+  if (typeof VideoEncoder === "undefined") {
+    throw new StudioError(
+      "Bu brauzer video eksportni qo‘llab-quvvatlamaydi. Chrome, Edge yoki yangi Safari’da ochib ko‘ring.",
+      "WebCodecs (VideoEncoder) mavjud emas",
+    );
+  }
+  await Promise.all(
+    ["500", "700"].map((weight) => document.fonts.load(`${weight} 40px "JetBrains Mono"`).catch(() => [])),
+  );
+
+  const format = new Mp4OutputFormat({ fastStart: "in-memory" });
+  const channels = Math.min(2, audio.numberOfChannels);
+  const videoCodec = await getFirstEncodableVideoCodec(format.getSupportedVideoCodecs(), { width, height, bitrate });
+  if (!videoCodec) {
+    throw new StudioError(
+      "Qurilmangiz bu sifatda video yoza olmadi. Pastroq sifatni tanlab ko‘ring.",
+      `${width}×${height} uchun video kodek topilmadi`,
+    );
+  }
+  const audioCodec = await getFirstEncodableAudioCodec(format.getSupportedAudioCodecs(), {
+    numberOfChannels: channels,
+    sampleRate: audio.sampleRate,
+  });
+  if (!audioCodec) {
+    throw new StudioError("Brauzer ovozni MP4 ga yoza olmadi.", `${audio.sampleRate} Hz, ${channels} kanal uchun audio kodek topilmadi`);
+  }
+
+  const canvas = document.createElement("canvas");
+  canvas.width = width;
+  canvas.height = height;
+  const paint = createPainter(canvas, options.lines, options.title, audio.duration, options.theme ?? DEFAULT_THEME);
+
+  const output = new Output({ format, target: new BufferTarget() });
+  const videoSource = new CanvasSource(canvas, { codec: videoCodec, bitrate, keyFrameInterval: 2 });
+  const audioSource = new AudioBufferSource({ codec: audioCodec, bitrate: 128_000 });
+  output.addVideoTrack(videoSource, { frameRate: FPS });
+  output.addAudioTrack(audioSource);
+
+  try {
+    await output.start();
+    const frames = Math.max(1, Math.ceil(audio.duration * FPS));
+    let audioPos = 0;
+    for (let frame = 0; frame < frames; frame++) {
+      if (signal?.aborted) throw new DOMException("Bekor qilindi", "AbortError");
+      if (frame % FPS === 0 && audioPos < audio.length) {
+        const to = Math.min(audio.length, audioPos + audio.sampleRate);
+        await audioSource.add(sliceAudio(audio, audioPos, to, channels));
+        audioPos = to;
+      }
+      paint(frame / FPS, frame);
+      await videoSource.add(frame / FPS, 1 / FPS);
+      if (frame % 6 === 0) {
+        onProgress(frame / frames);
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      }
+    }
+    if (audioPos < audio.length) await audioSource.add(sliceAudio(audio, audioPos, audio.length, channels));
+    await output.finalize();
+  } catch (error) {
+    await output.cancel().catch(() => undefined);
+    if (error instanceof StudioError || (error instanceof DOMException && error.name === "AbortError")) throw error;
+    throw new StudioError(
+      "Videoni yozishda xatolik yuz berdi. Pastroq sifatni tanlab qayta urinib ko‘ring.",
+      error instanceof Error ? `${error.name}: ${error.message}` : String(error),
+    );
+  }
+  onProgress(1);
+  const buffer = output.target.buffer;
+  if (!buffer) throw new StudioError("Video fayli bo‘sh chiqdi.", "BufferTarget.buffer null");
+  return new Blob([buffer], { type: "video/mp4" });
+}
