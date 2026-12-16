@@ -1,0 +1,483 @@
+import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useServerFn } from "@tanstack/react-start";
+import { Check, Download, Loader2, RefreshCw, Send, TriangleAlert, UploadCloud } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { createMediaUpload, deleteTempMedia, sendToTelegram, transcribeAudio } from "@/lib/studio.functions";
+import { supabase } from "@/integrations/supabase/client";
+import { buildCodeLines, type CodeLine } from "@/lib/studio/code-lines";
+import { canCreateVideo, type StudioStatus } from "@/lib/studio/limits";
+import { DEFAULT_QUALITY, QUALITY_PRESETS, getQuality, type QualityId } from "@/lib/studio/quality";
+import { studioStatusQuery } from "@/lib/studio/status-query";
+import { TELEGRAM_MAX_BYTES, telegramInitData } from "@/lib/studio/telegram";
+import { DEFAULT_THEME, VIDEO_THEMES, type ThemeId } from "@/lib/studio/themes";
+import { cn } from "@/lib/utils";
+
+type Step = "decode" | "subtitles" | "render";
+type Phase = { kind: "idle" } | { kind: "working"; step: Step; progress: number } | { kind: "done" } | { kind: "error"; step: Step; message: string; detail: string | null };
+type Project = { title: string; audio: AudioBuffer; lines: CodeLine[]; sourceFile: File };
+type Result = { url: string; blob: Blob; title: string; fileName: string; quality: QualityId; theme: ThemeId; sizeMb: string; sourceFile: File; sourceFileName: string };
+type BotState = { kind: "idle" } | { kind: "sending" } | { kind: "sent" } | { kind: "error"; message: string; detail: string | null };
+
+const STEPS: { id: Step; label: string }[] = [
+  { id: "decode", label: "Ovoz o‘qilmoqda" },
+  { id: "subtitles", label: "Whisper so‘zlarni yozmoqda" },
+  { id: "render", label: "Video chizilmoqda" },
+];
+
+function titleOf(file: File): string {
+  return file.name
+    .replace(/\.[^.]+$/, "")
+    .replace(/[\\/\u0000-\u001f]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 40) || "song";
+}
+
+function safeDownloadName(name: string): string {
+  const cleaned = name
+    .replace(/[\\/\u0000-\u001f<>:"|?*]/g, "-")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 100);
+  return cleaned || "justcup-audio";
+}
+
+export function Studio({ status }: { status: StudioStatus }) {
+  const queryClient = useQueryClient();
+  const createUploadFn = useServerFn(createMediaUpload);
+  const deleteTempMediaFn = useServerFn(deleteTempMedia);
+  const transcribeFn = useServerFn(transcribeAudio);
+  const transcribe = useMutation({ mutationFn: (path: string) => transcribeFn({ data: { path } }) });
+  const [quality, setQuality] = useState<QualityId>(DEFAULT_QUALITY);
+  const [theme, setTheme] = useState<ThemeId>(DEFAULT_THEME);
+  const [phase, setPhase] = useState<Phase>({ kind: "idle" });
+  const [fileName, setFileName] = useState<string | null>(null);
+  const [result, setResult] = useState<Result | null>(null);
+  const project = useRef<Project | null>(null);
+  const resultUrl = useRef<string | null>(null);
+  const sourceUrl = useRef<string | null>(null);
+  const inputRef = useRef<HTMLInputElement>(null);
+  const resultRef = useRef<HTMLElement>(null);
+  const [ready, setReady] = useState(false);
+  const [initData, setInitData] = useState<string | null>(null);
+  const [bot, setBot] = useState<BotState>({ kind: "idle" });
+  const sendFn = useServerFn(sendToTelegram);
+  const send = useMutation({ mutationFn: (data: { path: string; initData: string; title: string; width: number; height: number }) => sendFn({ data }) });
+  useEffect(() => {
+    setInitData(telegramInitData());
+    setReady(true);
+  }, []);
+
+  async function uploadTemporaryMedia(file: File, kind: "audio" | "video", launchData?: string): Promise<string> {
+    const contentType = file.type || (kind === "audio" ? "audio/wav" : "video/mp4");
+    const ticket = await createUploadFn({
+      data: { kind, fileName: file.name, contentType, size: file.size, ...(launchData ? { initData: launchData } : {}) },
+    });
+    const { error } = await supabase.storage
+      .from("justcup-temp")
+      .uploadToSignedUrl(ticket.path, ticket.token, file, { contentType, cacheControl: "3600" });
+    if (error) throw new Error(`Faylni vaqtinchalik saqlashda xatolik: ${error.message}`);
+    return ticket.path;
+  }
+
+  async function sendToBot(target: Pick<Result, "blob" | "title" | "quality">, launchData: string) {
+    if (target.blob.size > TELEGRAM_MAX_BYTES) {
+      setBot({
+        kind: "error",
+        message: "Video Telegram uchun juda katta (50 MB gacha). 720p sifatni tanlab qayta yasang.",
+        detail: `${(target.blob.size / 1048576).toFixed(1)} MB`,
+      });
+      return;
+    }
+    setBot({ kind: "sending" });
+    try {
+      const preset = getQuality(target.quality);
+      const videoFile = new File([target.blob], "justcup.mp4", { type: "video/mp4" });
+      const path = await uploadTemporaryMedia(videoFile, "video", launchData);
+      const response = await send.mutateAsync({
+        path,
+        initData: launchData,
+        title: target.title.slice(0, 60),
+        width: preset.width,
+        height: preset.height,
+      });
+      setBot(response.ok ? { kind: "sent" } : { kind: "error", message: response.error, detail: response.detail });
+    } catch {
+      setBot({ kind: "error", message: "Botga yuborishda xatolik yuz berdi.", detail: null });
+    }
+  }
+
+  useEffect(
+    () => () => {
+      if (resultUrl.current) URL.revokeObjectURL(resultUrl.current);
+      if (sourceUrl.current) URL.revokeObjectURL(sourceUrl.current);
+    },
+    [],
+  );
+
+  useEffect(() => {
+    if (result) resultRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+  }, [result]);
+
+  const busy = phase.kind === "working";
+  const allowed = canCreateVideo(status);
+
+  async function render(current: Project, target: QualityId, targetTheme: ThemeId = theme) {
+    setPhase({ kind: "working", step: "render", progress: 0 });
+    try {
+      const preset = getQuality(target);
+      const { renderVideo } = await import("@/lib/studio/render");
+      const blob = await renderVideo({
+        audio: current.audio,
+        lines: current.lines,
+        title: current.title,
+        width: preset.width,
+        height: preset.height,
+        bitrate: preset.bitrate,
+        theme: targetTheme,
+        onProgress: (progress) => setPhase({ kind: "working", step: "render", progress }),
+      });
+      if (resultUrl.current) URL.revokeObjectURL(resultUrl.current);
+      const url = URL.createObjectURL(blob);
+      resultUrl.current = url;
+      if (sourceUrl.current) URL.revokeObjectURL(sourceUrl.current);
+      sourceUrl.current = URL.createObjectURL(current.sourceFile);
+      const next = { blob, title: current.title, quality: target, theme: targetTheme };
+      // inside the Telegram bot the finished video is also delivered to the chat automatically
+      if (initData) void sendToBot(next, initData);
+      else setBot({ kind: "idle" });
+      setResult({
+        url,
+        ...next,
+        fileName: `${current.title.replace(/[^\p{L}\p{N}]+/gu, "-")}-${target}-${targetTheme}.mp4`,
+        sizeMb: (blob.size / 1048576).toFixed(1),
+        sourceFile: current.sourceFile,
+        sourceFileName: safeDownloadName(current.sourceFile.name),
+      });
+      setPhase({ kind: "done" });
+    } catch (error) {
+      fail("render", error);
+    }
+  }
+
+  function fail(step: Step, error: unknown) {
+    const detail =
+      error && typeof error === "object" && "detail" in error && typeof error.detail === "string" ? error.detail : null;
+    setPhase({
+      kind: "error",
+      step,
+      message: error instanceof Error ? error.message : "Kutilmagan xatolik yuz berdi.",
+      detail: detail ?? (error instanceof Error && error.name !== "StudioError" ? error.name : null),
+    });
+  }
+
+  async function start(file: File) {
+    setFileName(file.name);
+    setResult(null);
+    if (resultUrl.current) URL.revokeObjectURL(resultUrl.current);
+    if (sourceUrl.current) URL.revokeObjectURL(sourceUrl.current);
+    resultUrl.current = null;
+    sourceUrl.current = null;
+    project.current = null;
+    let step: Step = "decode";
+    setPhase({ kind: "working", step, progress: 0 });
+    try {
+      const { decodeAudio, toSpeechWav, StudioError } = await import("@/lib/studio/audio");
+      const audio = await decodeAudio(file);
+      const speech = await toSpeechWav(audio);
+
+      step = "subtitles";
+      setPhase({ kind: "working", step, progress: 0 });
+      const speechFile = new File([speech], "audio.wav", { type: "audio/wav" });
+      const audioPath = await uploadTemporaryMedia(speechFile, "audio");
+      const response = await transcribe.mutateAsync(audioPath);
+      void queryClient.invalidateQueries({ queryKey: studioStatusQuery.queryKey });
+      if (!response.ok) throw new StudioError(response.error, response.detail);
+
+      const lines = buildCodeLines(response.words);
+      if (lines.length === 0) throw new StudioError("Qo‘shiqda so‘z topilmadi.", "Subtitr bo‘sh");
+      const current = { title: titleOf(file), audio, lines, sourceFile: file };
+      project.current = current;
+      await render(current, quality);
+    } catch (error) {
+      fail(step, error);
+    }
+  }
+
+  // A song sent to the bot arrives as ?tgfile=<id>: fetch it and run the whole flow without a tap.
+  const botFileStarted = useRef(false);
+  useEffect(() => {
+    if (!initData || botFileStarted.current) return;
+    const params = new URLSearchParams(window.location.search);
+    const id = params.get("tgfile");
+    if (!id) return;
+    botFileStarted.current = true;
+    const name = params.get("tgname") || "qoshiq";
+    setFileName(name);
+    setPhase({ kind: "working", step: "decode", progress: 0 });
+    void (async () => {
+      let temporaryPath: string | null = null;
+      try {
+        const response = await fetch(`/api/tg-file?id=${encodeURIComponent(id)}`, {
+          headers: { Authorization: `tma ${initData}` },
+        });
+        if (!response.ok) {
+          const body = (await response.json().catch(() => null)) as { error?: string; detail?: string } | null;
+          setPhase({
+            kind: "error",
+            step: "decode",
+            message: body?.error ?? "Botdagi qo‘shiqni olib bo‘lmadi.",
+            detail: body?.detail ?? `HTTP ${response.status}`,
+          });
+          return;
+        }
+        const ticket = (await response.json()) as { path: string; downloadUrl: string; contentType: string };
+        temporaryPath = ticket.path;
+        const mediaResponse = await fetch(ticket.downloadUrl);
+        if (!mediaResponse.ok) throw new Error("Telegram faylini Storage'dan yuklab bo‘lmadi.");
+        const blob = await mediaResponse.blob();
+        await start(new File([blob], name, { type: ticket.contentType || blob.type }));
+      } catch (error) {
+        fail("decode", error);
+      } finally {
+        if (temporaryPath) await deleteTempMediaFn({ data: { path: temporaryPath } }).catch(() => undefined);
+      }
+    })();
+    // start/fail read only refs and setters; this must run once per launch
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [initData]);
+
+  const stepIndex = phase.kind === "working" || phase.kind === "error" ? STEPS.findIndex((s) => s.id === phase.step) : -1;
+
+  return (
+    <div className="flex flex-col gap-4" data-ready={ready}>
+      <section className="glass rounded-3xl p-5">
+        <input
+          ref={inputRef}
+          type="file"
+          accept="audio/*,video/*,.mp3,.m4a,.wav,.ogg,.mp4,.mov,.webm"
+          className="sr-only"
+          aria-label="Qo‘shiq yoki video fayl"
+          disabled={busy || !allowed}
+          onChange={(event) => {
+            const file = event.target.files?.[0];
+            event.target.value = "";
+            if (file) void start(file);
+          }}
+        />
+        <button
+          type="button"
+          disabled={busy || !allowed}
+          onClick={() => inputRef.current?.click()}
+          className="glass-soft flex w-full flex-col items-center gap-3 rounded-2xl border-dashed px-4 py-8 text-center transition hover:bg-accent disabled:cursor-not-allowed disabled:opacity-60"
+        >
+          <span className="btn-neon grid size-14 place-items-center rounded-2xl">
+            <UploadCloud className="size-6" aria-hidden="true" />
+          </span>
+          <span className="text-base font-semibold">Qo‘shiq yoki video yuklash</span>
+          <span className="max-w-full truncate text-sm text-muted-foreground">
+            {fileName ?? "MP3, M4A, WAV, MP4 — 10 daqiqagacha"}
+          </span>
+        </button>
+        {!allowed && (
+          <p className="mt-3 text-center text-sm text-destructive">
+            Bugungi {status.limit} ta bepul video tugadi. Ertaga yana urinib ko‘ring.
+          </p>
+        )}
+
+        <fieldset className="mt-5" disabled={busy}>
+          <legend className="mb-2 text-xs font-medium tracking-wide text-muted-foreground uppercase">Video sifati</legend>
+          <div className="glass-soft grid grid-cols-3 gap-1 rounded-2xl p-1">
+            {QUALITY_PRESETS.map((preset) => (
+              <button
+                key={preset.id}
+                type="button"
+                aria-pressed={quality === preset.id}
+                onClick={() => setQuality(preset.id)}
+                className={cn(
+                  "min-w-0 rounded-xl px-2 py-2.5 text-center transition",
+                  quality === preset.id ? "btn-neon" : "text-muted-foreground hover:text-foreground",
+                )}
+              >
+                <span className="block text-sm font-semibold">{preset.label}</span>
+                <span className="block truncate font-mono text-[10px] opacity-80">
+                  {preset.width}×{preset.height}
+                </span>
+              </button>
+            ))}
+          </div>
+          <p className="mt-2 text-xs text-muted-foreground">{getQuality(quality).hint}</p>
+        </fieldset>
+
+        <fieldset className="mt-5" disabled={busy}>
+          <legend className="mb-2 text-xs font-medium tracking-wide text-muted-foreground uppercase">Video uslubi · 20 ta tema</legend>
+          <div className="glass-soft grid max-h-56 grid-cols-2 gap-2 overflow-y-auto rounded-2xl p-2">
+            {VIDEO_THEMES.map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                aria-pressed={theme === item.id}
+                onClick={() => setTheme(item.id)}
+                className={cn(
+                  "flex min-w-0 items-center gap-2 rounded-xl border px-2.5 py-2 text-left text-xs transition",
+                  theme === item.id ? "border-primary bg-primary/10 text-foreground" : "border-transparent text-muted-foreground hover:bg-accent",
+                )}
+              >
+                <span className="size-4 shrink-0 rounded-full border border-white/20" style={{ background: item.accent, boxShadow: `0 0 12px ${item.glow}` }} />
+                <span className="truncate">{item.name}</span>
+              </button>
+            ))}
+          </div>
+          <p className="mt-2 text-xs text-muted-foreground">Uslubni almashtirsangiz, tayyor videoni yangi ranglarda qayta render qilishingiz mumkin.</p>
+        </fieldset>
+      </section>
+
+      {stepIndex >= 0 && (
+        <section className="glass rounded-3xl p-5" aria-live="polite">
+          <ol className="flex flex-col gap-3">
+            {STEPS.map((step, index) => {
+              const failed = phase.kind === "error" && index === stepIndex;
+              const active = phase.kind === "working" && index === stepIndex;
+              const done = index < stepIndex;
+              return (
+                <li key={step.id} className="grid grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-3">
+                  <span
+                    className={cn(
+                      "grid size-7 place-items-center rounded-full border",
+                      done && "border-transparent bg-success text-background",
+                      active && "border-primary text-primary",
+                      failed && "border-destructive text-destructive",
+                      !done && !active && !failed && "text-muted-foreground",
+                    )}
+                  >
+                    {done ? (
+                      <Check className="size-4" aria-hidden="true" />
+                    ) : active ? (
+                      <Loader2 className="size-4 animate-spin" aria-hidden="true" />
+                    ) : failed ? (
+                      <TriangleAlert className="size-4" aria-hidden="true" />
+                    ) : (
+                      <span className="font-mono text-xs">{index + 1}</span>
+                    )}
+                  </span>
+                  <span className={cn("truncate text-sm", active || failed ? "font-medium" : "text-muted-foreground")}>
+                    {step.label}
+                  </span>
+                  {active && step.id === "render" && phase.kind === "working" && (
+                    <span className="font-mono text-xs text-muted-foreground">{Math.round(phase.progress * 100)}%</span>
+                  )}
+                </li>
+              );
+            })}
+          </ol>
+          {phase.kind === "working" && phase.step === "render" && (
+            <div
+              className="mt-4 h-1.5 overflow-hidden rounded-full bg-muted"
+              role="progressbar"
+              aria-label="Video tayyorlanishi"
+              aria-valuemin={0}
+              aria-valuemax={100}
+              aria-valuenow={Math.round(phase.progress * 100)}
+            >
+              <div className="btn-neon h-full rounded-full" style={{ width: `${phase.progress * 100}%` }} />
+            </div>
+          )}
+          {phase.kind === "error" && (
+            <div role="alert" className="mt-4 rounded-2xl border border-destructive/40 bg-destructive/10 p-4">
+              <p className="text-sm font-medium">{phase.message}</p>
+              {phase.detail && (
+                <p className="mt-2 font-mono text-xs break-words text-muted-foreground">Tafsilot: {phase.detail}</p>
+              )}
+              {phase.step === "render" && project.current && (
+                <button
+                  type="button"
+                  onClick={() => project.current && void render(project.current, quality, theme)}
+                  className="glass-soft mt-3 inline-flex items-center gap-2 rounded-xl px-3 py-2 text-sm font-medium"
+                >
+                  <RefreshCw className="size-4" aria-hidden="true" /> Qayta urinish
+                </button>
+              )}
+            </div>
+          )}
+        </section>
+      )}
+
+      {result && (
+        <section ref={resultRef} className="glass rounded-3xl p-4">
+          <div className="grid grid-cols-[auto_minmax(0,1fr)] items-center gap-4">
+            <video
+              src={result.url}
+              controls
+              playsInline
+              preload="metadata"
+              aria-label="Tayyor video"
+              className="aspect-[9/16] w-28 shrink-0 rounded-2xl border bg-background object-cover"
+            />
+            <div className="min-w-0">
+              <p className="text-xs font-medium tracking-wide text-success uppercase">Tayyor</p>
+              <p className="mt-1 truncate text-sm font-semibold">{result.fileName}</p>
+              <p className="mt-1 font-mono text-xs text-muted-foreground">
+                {getQuality(result.quality).width}×{getQuality(result.quality).height} · {result.sizeMb} MB
+              </p>
+              {(result.quality !== quality || result.theme !== theme) && project.current && (
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => project.current && void render(project.current, quality, theme)}
+                  className="glass-soft mt-3 inline-flex items-center gap-2 rounded-xl px-3 py-2 text-xs font-medium disabled:opacity-60"
+                >
+                  <RefreshCw className="size-3.5" aria-hidden="true" /> {getQuality(quality).label} · {VIDEO_THEMES.find((item) => item.id === theme)?.name} da qayta yasash
+                </button>
+              )}
+            </div>
+          </div>
+          <a
+            href={result.url}
+            download={result.fileName}
+            className="btn-neon mt-4 flex w-full items-center justify-center gap-2 rounded-2xl px-4 py-3.5 text-base font-semibold"
+          >
+            <Download className="size-5" aria-hidden="true" /> MP4 yuklab olish
+          </a>
+          <p className="mt-2 text-center text-xs text-muted-foreground">Video siz yuklagan musiqa bilan birga saqlanadi.</p>
+          <a
+            href={sourceUrl.current ?? undefined}
+            download={result.sourceFileName}
+            className="glass-soft mt-3 flex w-full items-center justify-center gap-2 rounded-2xl px-4 py-3 text-sm font-medium"
+          >
+            <Download className="size-4" aria-hidden="true" /> Asl audio faylni yuklab olish
+          </a>
+          <p className="mt-2 text-center text-xs text-muted-foreground">Audio asl formatida saqlanadi (MP3 yuklagan bo‘lsangiz, MP3 bo‘lib qoladi).</p>
+          {initData && (
+            <div className="mt-3" aria-live="polite">
+              <button
+                type="button"
+                disabled={bot.kind === "sending"}
+                onClick={() => void sendToBot(result, initData)}
+                className="glass-soft flex w-full items-center justify-center gap-2 rounded-2xl px-4 py-3 text-sm font-medium disabled:opacity-60"
+              >
+                {bot.kind === "sending" ? (
+                  <Loader2 className="size-4 animate-spin" aria-hidden="true" />
+                ) : bot.kind === "sent" ? (
+                  <Check className="size-4 text-success" aria-hidden="true" />
+                ) : (
+                  <Send className="size-4" aria-hidden="true" />
+                )}
+                {bot.kind === "sending"
+                  ? "Botga yuborilmoqda…"
+                  : bot.kind === "sent"
+                    ? "Bot chatga yubordi — yana yuborish"
+                    : "Telegram botga yuborish"}
+              </button>
+              {bot.kind === "error" && (
+                <p role="alert" className="mt-2 text-xs text-destructive">
+                  {bot.message}
+                  {bot.detail && <span className="block font-mono text-muted-foreground">Tafsilot: {bot.detail}</span>}
+                </p>
+              )}
+            </div>
+          )}
+        </section>
+      )}
+    </div>
+  );
+}
