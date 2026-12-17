@@ -64,12 +64,15 @@ const STEPS: { id: Step; label: string }[] = [
 ];
 
 function titleOf(file: File): string {
-  return file.name
-    .replace(/\.[^.]+$/, "")
-    .replace(/[\\/\u0000-\u001f]/g, " ")
-    .replace(/\s+/g, " ")
-    .trim()
-    .slice(0, 40) || "song";
+  return (
+    file.name
+      .replace(/\.[^.]+$/, "")
+      .replace(/[\\/]/g, " ")
+      .replace(/\p{Cc}/gu, " ")
+      .replace(/\s+/g, " ")
+      .trim()
+      .slice(0, 40) || "song"
+  );
 }
 
 function safeDownloadName(name: string): string {
