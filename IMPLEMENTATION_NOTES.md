@@ -19,6 +19,6 @@
 - Server-only database variable: `DATABASE_URL`.
 - Vercel Blob variables `BLOB_STORE_ID` and OIDC credentials are supplied when the private store is connected to the Vercel project. `BLOB_READ_WRITE_TOKEN` is optional for local development.
 - Other server values: `GROQ_API_KEY`, `TELEGRAM_BOT_TOKEN`, `SESSION_SECRET`, `ADMIN_PASSWORD`, and `PUBLIC_APP_URL`.
-- The first Production database request imports `daily_usage` from the existing Supabase environment once. Keep `SUPABASE_URL` and `SUPABASE_SERVICE_ROLE_KEY` until Vercel logs confirm the import, then remove them; manual SQL fallback is documented in `DEPLOYMENT_CHECKLIST.md`.
+- The first Production database request attempts a one-time import of `daily_usage` from Supabase. Import errors are logged but do not block Neon-backed usage; historical rows remain unavailable until migrated. Keep `SUPABASE_URL` and `SUPABASE_SERVICE_ROLE_KEY` until import is confirmed or the legacy project is deemed unrecoverable; manual SQL fallback is documented in `DEPLOYMENT_CHECKLIST.md`.
 
 Never put `DATABASE_URL`, `BLOB_READ_WRITE_TOKEN`, `GROQ_API_KEY`, `TELEGRAM_BOT_TOKEN`, `SESSION_SECRET`, or `ADMIN_PASSWORD` in a `VITE_` variable or source code.

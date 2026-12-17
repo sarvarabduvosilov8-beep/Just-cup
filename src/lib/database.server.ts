@@ -133,8 +133,10 @@ async function ensureDatabaseReady(): Promise<void> {
   await ensureSchema();
   if (!legacyMigrationReady) {
     legacyMigrationReady = importLegacyDailyUsage().catch((error: unknown) => {
-      legacyMigrationReady = undefined;
-      throw error;
+      console.error(
+        "[database] legacy daily_usage import failed; continuing with Neon without historical rows",
+        error,
+      );
     });
   }
   await legacyMigrationReady;

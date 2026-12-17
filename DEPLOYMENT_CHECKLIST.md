@@ -12,7 +12,7 @@ The existing Vercel project is connected to the free `justcup-neon` database. Ve
 
 ### Preserve existing Supabase usage statistics
 
-On the first database request in Production, the server imports the old `daily_usage` table from Supabase using the existing server-only `SUPABASE_URL` and `SUPABASE_SERVICE_ROLE_KEY` values. It upserts the rows into Neon once and records completion in `justcup_migrations`. Keep those two old variables until Vercel function logs show `[database] imported ... legacy daily_usage rows`; then they can be removed. Temporary media is short-lived and is not migrated.
+On the first database request in Production, the server attempts to import the old `daily_usage` table from Supabase using the server-only `SUPABASE_URL` and `SUPABASE_SERVICE_ROLE_KEY` values. Successful imports are upserted into Neon and recorded in `justcup_migrations`. A failed or unreachable legacy Supabase import is logged but does not block Neon usage; in that case historical rows are not available until the manual migration below succeeds. Keep the old variables until the import is confirmed or you decide the old project is no longer recoverable. Temporary media is short-lived and is not migrated.
 
 If the automatic import reports an error, leave the Supabase values in place and use the manual SQL export/import procedure below as a fallback:
 
