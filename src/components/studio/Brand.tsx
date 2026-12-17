@@ -9,6 +9,13 @@ const SOCIALS = [
 ] as const;
 
 export function UsageBadge({ status }: { status: StudioStatus }) {
+  if (status.backendReady === false) {
+    return (
+      <span className="shrink-0 rounded-full border border-destructive/40 px-3 py-1 text-xs text-destructive">
+        baza ulanmagan
+      </span>
+    );
+  }
   return status.isAdmin ? (
     <span className="btn-neon shrink-0 rounded-full px-3 py-1 text-xs font-semibold">VIP · cheksiz</span>
   ) : (

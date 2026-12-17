@@ -1,45 +1,65 @@
 # JustCup — Vercel deployment checklist
 
-The website and server functions run on Vercel. The existing Supabase project remains the database/authentication and temporary media-storage backend because the app uses its `daily_usage` table, `bump_daily_usage` RPC, and Supabase Storage. Vercel hosting does not automatically replace or migrate those services.
+JustCup runs on Vercel and uses Neon Postgres for daily usage counters and Vercel Blob for private temporary media. No Supabase client, database, authentication, or storage is required.
 
-## 1. Vercel project
+## 1. Keep the existing Vercel project
 
-1. Import the GitHub repository into Vercel as a **new project**. Do not overwrite the existing Lovable deployment.
-2. Framework preset: **TanStack Start** (also declared in `vercel.json`).
-3. Use the repository root as the Root Directory.
-4. Let Vercel detect the build command; the project build script is `vite build`.
-5. Use Node.js 22 or newer.
+Use the existing JustCup Vercel project and domain. Do not create another app or switch the production deployment until the Preview checks pass.
 
-## 2. Supabase setup
+## 2. Connect Neon Postgres
 
-Use the Supabase project already connected to this app, or a separate test Supabase project for staging.
+1. In the existing Vercel project, open **Integrations** or **Storage** and connect a Neon Postgres database. Choose the Neon-managed or Vercel-managed integration that is available to your account.
+2. Add the database connection string to the deployment environments as the server-only variable `DATABASE_URL`. Use the pooled connection string if Neon offers one.
+3. Run `drizzle/migrations/0000_create_daily_usage.sql` in the Neon SQL Editor. The app also creates this table on first use, but applying the SQL first makes setup errors easier to spot.
 
-1. Apply `supabase/migrations/20261204000000_justcup_temp_bucket.sql` in the Supabase SQL Editor. It creates the private `justcup-temp` bucket with a 50 MB file limit.
-2. Ensure the existing `daily_usage` table and `bump_daily_usage(p_key, p_day)` RPC are present. See `drizzle/migrations/0000_create_daily_usage.sql` for the required schema.
-3. Copy the project URL, publishable/anon key, and service-role key from Supabase project settings.
+### Preserve existing Supabase usage statistics
 
-## 3. Vercel Environment Variables
+The only persistent Supabase table this app uses is `daily_usage`. Temporary media is deleted after processing and does not need to be migrated. Before removing the old Supabase environment variables, run this query in the old Supabase SQL Editor. It produces one `INSERT` statement containing the existing usage history:
 
-Add these in **Vercel → Project → Settings → Environment Variables**. Set them for Preview and Production as appropriate.
+```sql
+SELECT CASE
+  WHEN count(*) = 0 THEN '-- no daily_usage rows to migrate'
+  ELSE 'INSERT INTO public.daily_usage (visitor_key, day, count, updated_at) VALUES ' ||
+    string_agg(
+      format('(%L, %L::date, %s, %L::timestamptz)', visitor_key, day::text, count, updated_at),
+      ',' ORDER BY day, visitor_key
+    ) ||
+    ' ON CONFLICT (visitor_key, day) DO UPDATE SET count = EXCLUDED.count, updated_at = EXCLUDED.updated_at;'
+END AS migration_sql
+FROM public.daily_usage;
+```
+
+Copy the returned statement and run it in the Neon SQL Editor after creating the table. This preserves today's free-use counters and the admin's seven-day statistics. If the old table has no rows, there is nothing to import.
+
+## 3. Connect private Vercel Blob
+
+1. In the same Vercel project, open **Storage → Create → Blob** and create a **Private** store.
+2. Connect the store to the existing JustCup project for Preview and Production.
+3. Vercel supplies `BLOB_STORE_ID` and its short-lived OIDC credentials automatically. The code uses signed, size-limited upload URLs so audio and MP4 bytes go directly from the browser to Blob, not through a Vercel Function.
+4. For local development outside Vercel, use a server-only `BLOB_READ_WRITE_TOKEN`; it is optional on Vercel when the store is connected.
+
+Temporary objects are private, limited to one-use paths and allowed MIME types, deleted after processing, and given a one-day expiry as a cleanup backstop.
+
+## 4. Vercel environment variables
+
+Set these on the existing project, for Preview and Production as appropriate. Keep secrets server-side and never use a `VITE_` prefix.
 
 | Variable | Type | Purpose |
 |---|---|---|
-| `VITE_SUPABASE_URL` | Public | Supabase URL used by the browser |
-| `VITE_SUPABASE_PUBLISHABLE_KEY` | Public | Supabase publishable/anon key used by the browser |
-| `SUPABASE_URL` | Server | Same Supabase project URL |
-| `SUPABASE_PUBLISHABLE_KEY` | Server | Same publishable/anon key for server auth validation |
-| `SUPABASE_SERVICE_ROLE_KEY` | Secret | Server-only database and private Storage access; never use a `VITE_` prefix |
+| `DATABASE_URL` | Secret | Neon Postgres connection string |
+| `BLOB_STORE_ID` | Vercel-managed | Identifies the connected private Blob store |
+| `BLOB_READ_WRITE_TOKEN` | Secret, optional | Local development or fallback when Vercel OIDC is unavailable |
 | `GROQ_API_KEY` | Secret | Whisper transcription |
-| `TELEGRAM_BOT_TOKEN` | Secret | Use the separate test bot token for Preview deployments |
+| `TELEGRAM_BOT_TOKEN` | Secret | Use the separate test bot token in Preview |
 | `SESSION_SECRET` | Secret | Long random value used to sign admin sessions |
 | `ADMIN_PASSWORD` | Secret | Admin panel password |
 | `PUBLIC_APP_URL` | Public URL | Exact deployed HTTPS origin, e.g. `https://your-preview.vercel.app` |
 
-Never commit real values to GitHub. `.env.example` contains placeholders only.
+Vercel supplies Blob OIDC credentials automatically when the store is connected. Do not copy them into source files. After Neon and Blob are working and the usage history has been imported, the old `SUPABASE_*` and `VITE_SUPABASE_*` variables can be removed.
 
-## 4. Telegram test bot
+## 5. Telegram test bot
 
-1. Deploy a Preview version first and copy its HTTPS URL.
+1. Deploy a Preview version and copy its HTTPS URL.
 2. Set `PUBLIC_APP_URL` to that exact HTTPS URL and redeploy the Preview deployment.
 3. Set the test bot token as `TELEGRAM_BOT_TOKEN` in Preview only.
 4. Open `/admin`, sign in, and press **Telegram botni sozlash**.
@@ -48,16 +68,12 @@ Never commit real values to GitHub. `.env.example` contains placeholders only.
 
 A Telegram bot can have only one active webhook URL. Never configure the production bot token against a Preview deployment.
 
-## 5. Vercel large-media handling
-
-Vercel Function request/response bodies have a 4.5 MB limit by default. This project now sends audio and finished MP4 files directly to the private Supabase Storage bucket using one-use signed upload URLs; only small file-path metadata is sent through Vercel Functions. Telegram-originated media is also staged in Storage and downloaded directly from its signed URL, avoiding large Vercel function responses.
-
 ## 6. Verify before production
 
-Run locally (after installing dependencies):
+Run locally after configuring `.env.local` from `.env.example`:
 
 ```sh
-bun install --frozen-lockfile
+bun install
 bun run test
 bun run lint
 bunx tsc --noEmit

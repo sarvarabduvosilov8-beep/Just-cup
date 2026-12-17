@@ -1,6 +1,10 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { z } from "zod";
-import { supabaseAdmin } from "@/integrations/supabase/client.server";
+import {
+  createTemporaryDownloadUrl,
+  removeTemporaryMedia,
+  storeTemporaryMedia,
+} from "@/lib/media-storage.server";
 
 // Gives the Mini App the song its user sent to the bot. The caller proves who they are with Telegram launch data.
 export const Route = createFileRoute("/api/tg-file")({
@@ -28,25 +32,33 @@ export const Route = createFileRoute("/api/tg-file")({
           if (!telegramResponse.ok) return telegramResponse;
 
           const media = await telegramResponse.blob();
-          const contentType = telegramResponse.headers.get("content-type") ?? "application/octet-stream";
-          const extension = contentType.includes("ogg") ? "ogg" : contentType.includes("mp4") ? "mp4" : contentType.includes("wav") ? "wav" : "mp3";
+          const responseType =
+            telegramResponse.headers.get("content-type") ?? "application/octet-stream";
+          const extension = responseType.includes("ogg")
+            ? "ogg"
+            : responseType.includes("mp4")
+              ? "mp4"
+              : responseType.includes("wav")
+                ? "wav"
+                : "mp3";
+          const inferredContentTypes: Record<string, string> = {
+            ogg: "audio/ogg",
+            mp4: "video/mp4",
+            wav: "audio/wav",
+          };
+          const contentType =
+            responseType === "application/octet-stream"
+              ? inferredContentTypes[extension] ?? "audio/mpeg"
+              : responseType;
           const path = `temp/audio/${crypto.randomUUID()}-telegram.${extension}`;
-          const { error: uploadError } = await supabaseAdmin.storage
-            .from("justcup-temp")
-            .upload(path, media, { contentType, upsert: false });
-          if (uploadError) {
-            console.error("[telegram] temporary storage upload failed", uploadError);
-            return Response.json({ error: "Telegram faylini vaqtincha saqlab bo‘lmadi.", detail: "Storage upload failed" }, { status: 502 });
+          await storeTemporaryMedia(path, media, contentType);
+          try {
+            const downloadUrl = await createTemporaryDownloadUrl(path);
+            return Response.json({ path, downloadUrl, contentType });
+          } catch (error) {
+            await removeTemporaryMedia(path).catch(() => undefined);
+            throw error;
           }
-          const { data: signed, error: signedError } = await supabaseAdmin.storage
-            .from("justcup-temp")
-            .createSignedUrl(path, 300);
-          if (signedError || !signed?.signedUrl) {
-            await supabaseAdmin.storage.from("justcup-temp").remove([path]);
-            console.error("[telegram] temporary download URL failed", signedError);
-            return Response.json({ error: "Telegram faylini ochish manzili yaratilmadi.", detail: "Signed URL failed" }, { status: 502 });
-          }
-          return Response.json({ path, downloadUrl: signed.signedUrl, contentType });
         } catch (error) {
           console.error("[telegram] file proxy failed", error);
           return Response.json(

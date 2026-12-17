@@ -9,7 +9,7 @@ export const getStudioStatus = createServerFn({ method: "GET" }).handler(async (
     return await readStatus();
   } catch (error) {
     console.error("[studio] status failed", error);
-    return { isAdmin: false, usedToday: 0, limit: DAILY_LIMIT };
+    return { isAdmin: false, usedToday: 0, limit: DAILY_LIMIT, backendReady: false };
   }
 });
 

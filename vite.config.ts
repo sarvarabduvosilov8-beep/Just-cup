@@ -10,18 +10,7 @@ import tsconfigPaths from "vite-tsconfig-paths";
  * Nitro detects the Vercel build environment and emits Vercel Functions.
  * Keep the custom TanStack server entry: it normalizes unexpected SSR errors.
  */
-// The browser needs the public Supabase URL and publishable key. Take them from VITE_* if present,
-// otherwise from the server-side names, so Vercel only needs SUPABASE_URL / SUPABASE_PUBLISHABLE_KEY.
-// Both values are public by design; never put the service-role key here.
-const publicSupabaseUrl = process.env.VITE_SUPABASE_URL || process.env.SUPABASE_URL || "";
-const publicSupabaseKey =
-  process.env.VITE_SUPABASE_PUBLISHABLE_KEY || process.env.SUPABASE_PUBLISHABLE_KEY || "";
-
 export default defineConfig({
-  define: {
-    __SUPABASE_URL__: JSON.stringify(publicSupabaseUrl),
-    __SUPABASE_PUBLISHABLE_KEY__: JSON.stringify(publicSupabaseKey),
-  },
   plugins: [
     tanstackStart({ server: { entry: "server" } }),
     nitro(),

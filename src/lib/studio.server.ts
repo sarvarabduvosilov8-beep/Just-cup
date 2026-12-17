@@ -1,12 +1,20 @@
 // Server-only helpers for the studio: admin session, daily usage and the Groq Whisper call.
 import { getRequestIP, useSession } from "@tanstack/react-start/server";
 import { z } from "zod";
-import { supabaseAdmin } from "@/integrations/supabase/client.server";
+import {
+  bumpDailyUsage as bumpNeonDailyUsage,
+  readDailyUsageCount,
+  readDailyUsageSince,
+} from "@/lib/database.server";
+import {
+  createTemporaryUploadUrl,
+  readTemporaryMedia as readBlobTemporaryMedia,
+  removeTemporaryMedia as removeBlobTemporaryMedia,
+} from "@/lib/media-storage.server";
 import { DAILY_LIMIT, type StudioStatus } from "./studio/limits";
 import { BOT_COMMANDS } from "./studio/bot-replies";
 
 const MAX_FAILED_LOGINS = 10;
-const TEMP_MEDIA_BUCKET = "justcup-temp";
 const MAX_AUDIO_BYTES = 24 * 1024 * 1024;
 const MAX_VIDEO_BYTES = 49 * 1024 * 1024;
 const TELEGRAM_API = "https://api.telegram.org";
@@ -21,14 +29,14 @@ function isTemporaryMediaPath(path: string): boolean {
   return /^temp\/(?:audio|video)\/[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}-[a-zA-Z0-9._-]{1,80}$/.test(path);
 }
 
-/** Creates a one-use signed upload URL so large media bypasses Vercel's function body limit. */
+/** Creates a short-lived signed upload URL so large media bypasses Vercel's function body limit. */
 export async function createMediaUploadTicket(input: {
   kind: MediaKind;
   fileName: string;
   contentType: string;
   size: number;
   initData?: string;
-}): Promise<{ path: string; token: string }> {
+}): Promise<{ path: string; uploadUrl: string }> {
   const limit = input.kind === "audio" ? MAX_AUDIO_BYTES : MAX_VIDEO_BYTES;
   if (input.kind === "audio") {
     const admin = await isAdmin();
@@ -53,33 +61,46 @@ export async function createMediaUploadTicket(input: {
     throw new Error(input.kind === "audio" ? "Audio fayl 24 MB dan kichik bo‘lishi kerak." : "Video 49 MB dan kichik bo‘lishi kerak.");
   }
   const path = `temp/${input.kind}/${crypto.randomUUID()}-${safeMediaName(input.fileName)}`;
-  const { data, error } = await supabaseAdmin.storage.from(TEMP_MEDIA_BUCKET).createSignedUploadUrl(path);
-  if (error || !data?.token) {
+  try {
+    const uploadUrl = await createTemporaryUploadUrl({
+      path,
+      contentType: input.contentType,
+      size: input.size,
+    });
+    return { path, uploadUrl };
+  } catch (error) {
     console.error("[storage] signed upload URL failed", error);
-    throw new Error("Vaqtinchalik fayl yuklash manzili yaratilmadi. Supabase Storage bucket sozlamasini tekshiring.");
+    throw new Error(
+      "Vaqtinchalik fayl yuklash manzili yaratilmadi. Vercel private Blob sozlamasini tekshiring.",
+    );
   }
-  return { path: data.path, token: data.token };
 }
 
 async function takeTemporaryMedia(path: string, kind: MediaKind): Promise<File> {
   if (!isTemporaryMediaPath(path) || !path.startsWith(`temp/${kind}/`)) {
     throw new Error("Vaqtinchalik fayl manzili noto‘g‘ri.");
   }
-  const { data, error } = await supabaseAdmin.storage.from(TEMP_MEDIA_BUCKET).download(path);
-  if (error || !data) throw new Error(`Yuklangan fayl topilmadi: ${error?.message ?? "no data"}`);
+  const stored = await readBlobTemporaryMedia(path);
+  if (!stored) throw new Error("Yuklangan fayl topilmadi.");
+  const { media, contentType } = stored;
   const limit = kind === "audio" ? MAX_AUDIO_BYTES : MAX_VIDEO_BYTES;
-  if (data.size < 1 || data.size > limit) {
-    await supabaseAdmin.storage.from(TEMP_MEDIA_BUCKET).remove([path]).catch(() => undefined);
+  if (media.size < 1 || media.size > limit) {
+    await removeTemporaryMedia(path);
     throw new Error("Yuklangan fayl hajmi ruxsat etilgan chegaradan tashqarida.");
   }
   const fileName = kind === "audio" ? "audio.wav" : "justcup.mp4";
-  return new File([data], fileName, { type: data.type || (kind === "audio" ? "audio/wav" : "video/mp4") });
+  return new File([media], fileName, {
+    type: contentType || (kind === "audio" ? "audio/wav" : "video/mp4"),
+  });
 }
 
 async function removeTemporaryMedia(path: string): Promise<void> {
   if (!isTemporaryMediaPath(path)) return;
-  const { error } = await supabaseAdmin.storage.from(TEMP_MEDIA_BUCKET).remove([path]);
-  if (error) console.warn("[storage] temporary media cleanup failed", error.message);
+  try {
+    await removeBlobTemporaryMedia(path);
+  } catch (error) {
+    console.warn("[storage] temporary media cleanup failed", error);
+  }
 }
 
 export async function deleteTemporaryMedia(path: string): Promise<void> {
@@ -150,19 +171,11 @@ async function visitorKey(prefix = ""): Promise<string> {
 }
 
 async function readCount(key: string): Promise<number> {
-  const { data, error } = await supabaseAdmin
-    .from("daily_usage")
-    .select("count")
-    .eq("visitor_key", key)
-    .eq("day", today())
-    .maybeSingle();
-  if (error) throw new Error(`daily_usage read failed: ${error.message}`);
-  return data?.count ?? 0;
+  return readDailyUsageCount(key, today());
 }
 
 async function bump(key: string): Promise<void> {
-  const { error } = await supabaseAdmin.rpc("bump_daily_usage", { p_key: key, p_day: today() });
-  if (error) throw new Error(`daily_usage bump failed: ${error.message}`);
+  await bumpNeonDailyUsage(key, today());
 }
 
 export async function isAdmin(): Promise<boolean> {
@@ -173,7 +186,7 @@ export async function isAdmin(): Promise<boolean> {
 export async function readStatus(): Promise<StudioStatus> {
   const admin = await isAdmin();
   const usedToday = admin ? 0 : await readCount(await visitorKey());
-  return { isAdmin: admin, usedToday, limit: DAILY_LIMIT };
+  return { isAdmin: admin, usedToday, limit: DAILY_LIMIT, backendReady: true };
 }
 
 
@@ -196,13 +209,7 @@ function lastSevenTashkentDays(): string[] {
 export async function readAdminOverview(): Promise<AdminOverview> {
   if (!(await isAdmin())) throw new Error("Admin ruxsati talab qilinadi.");
   const days = lastSevenTashkentDays();
-  const { data, error } = await supabaseAdmin
-    .from("daily_usage")
-    .select("day,count,visitor_key")
-    .gte("day", days[0] ?? today())
-    .order("day", { ascending: true })
-    .range(0, 4999);
-  if (error) throw new Error(`admin overview read failed: ${error.message}`);
+  const data = await readDailyUsageSince(days[0] ?? today());
 
   const buckets = new Map(days.map((day) => [day, { day, videos: 0, visitorKeys: new Set<string>() }]));
   const allVisitorKeys = new Set<string>();

@@ -1,28 +1,24 @@
-# JustCup — Vercel migration notes
+# JustCup — backend migration notes
 
-## Deployment changes
+## Deployment
 
-- Replaced the Lovable Vite wrapper with TanStack Start + Nitro for Vercel Functions.
-- Added `vercel.json` with the TanStack Start framework preset.
-- Updated the custom server entry to use the universal fetch signature expected by Nitro.
-- Set Node.js 22 as the minimum runtime.
-- Removed the fixed Lovable app URL. Telegram setup now requires `PUBLIC_APP_URL` and HTTPS.
+- Vercel remains the hosting platform; the existing project and domain are kept.
+- The server uses Neon Postgres for daily usage counts, failed admin-login attempts, and seven-day statistics.
+- Vercel Blob replaces Supabase Storage for private temporary audio and video files.
+- The app no longer uses Supabase Auth; admin access is the existing signed, encrypted session cookie after checking `ADMIN_PASSWORD`.
 
-## Media handling changes
+## Media handling
 
-- Vercel Functions have a small request/response body limit, so browser uploads no longer send large WAV/MP4 bodies through server functions.
-- Audio and MP4 uploads use one-use signed upload URLs to the private Supabase Storage bucket `justcup-temp`.
-- Telegram-originated media is staged in the same bucket; the API returns a short-lived signed download URL rather than proxying the media body through Vercel.
-- Temporary files are removed after transcription, Telegram delivery, or browser retrieval.
-- Apply `supabase/migrations/20261204000000_justcup_temp_bucket.sql` before testing.
+- The browser uploads normalized WAV and finished MP4 files directly to private Blob using short-lived signed URLs. Large media never passes through a Vercel Function request body.
+- Telegram-originated media is staged in private Blob; the API returns a short-lived signed download URL rather than proxying the media through the function response.
+- Temporary files are deleted after transcription, Telegram delivery, or browser retrieval, with a one-day Blob TTL as a cleanup backstop.
+- Neon stores the existing `daily_usage` columns. Apply `drizzle/migrations/0000_create_daily_usage.sql`; the app also creates the table on first use.
 
-## Required Vercel variables
+## Environment
 
-- Public build-time values: `VITE_SUPABASE_URL`, `VITE_SUPABASE_PUBLISHABLE_KEY`.
-- Server values: `SUPABASE_URL`, `SUPABASE_PUBLISHABLE_KEY`, `SUPABASE_SERVICE_ROLE_KEY`, `GROQ_API_KEY`, `TELEGRAM_BOT_TOKEN`, `SESSION_SECRET`, `ADMIN_PASSWORD`, `PUBLIC_APP_URL`.
+- Server-only database variable: `DATABASE_URL`.
+- Vercel Blob variables `BLOB_STORE_ID` and OIDC credentials are supplied when the private store is connected to the Vercel project. `BLOB_READ_WRITE_TOKEN` is optional for local development.
+- Other server values: `GROQ_API_KEY`, `TELEGRAM_BOT_TOKEN`, `SESSION_SECRET`, `ADMIN_PASSWORD`, and `PUBLIC_APP_URL`.
+- Before removing the old Supabase settings, export/import `daily_usage` using the SQL instructions in `DEPLOYMENT_CHECKLIST.md`.
 
-See `DEPLOYMENT_CHECKLIST.md` for exact setup. Do not put secrets in GitHub or in `VITE_` variables.
-
-## Verification status
-
-Syntax scan passed, but dependency installation timed out in this environment. Full type-check, unit tests, lint, production build, and live API checks are still required. This is a Vercel-targeted candidate, not a verified release.
+Never put `DATABASE_URL`, `BLOB_READ_WRITE_TOKEN`, `GROQ_API_KEY`, `TELEGRAM_BOT_TOKEN`, `SESSION_SECRET`, or `ADMIN_PASSWORD` in a `VITE_` variable or source code.

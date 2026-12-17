@@ -3,7 +3,6 @@ import { useServerFn } from "@tanstack/react-start";
 import { Check, Download, Loader2, RefreshCw, Send, TriangleAlert, UploadCloud } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { createMediaUpload, deleteTempMedia, sendToTelegram, transcribeAudio } from "@/lib/studio.functions";
-import { supabase } from "@/integrations/supabase/client";
 import { buildCodeLines, type CodeLine } from "@/lib/studio/code-lines";
 import { canCreateVideo, type StudioStatus } from "@/lib/studio/limits";
 import { DEFAULT_QUALITY, QUALITY_PRESETS, getQuality, type QualityId } from "@/lib/studio/quality";
@@ -73,10 +72,17 @@ export function Studio({ status }: { status: StudioStatus }) {
     const ticket = await createUploadFn({
       data: { kind, fileName: file.name, contentType, size: file.size, ...(launchData ? { initData: launchData } : {}) },
     });
-    const { error } = await supabase.storage
-      .from("justcup-temp")
-      .uploadToSignedUrl(ticket.path, ticket.token, file, { contentType, cacheControl: "3600" });
-    if (error) throw new Error(`Faylni vaqtinchalik saqlashda xatolik: ${error.message}`);
+    const response = await fetch(ticket.uploadUrl, {
+      method: "PUT",
+      headers: { "Content-Type": contentType },
+      body: file,
+    });
+    if (!response.ok) {
+      const detail = (await response.text().catch(() => "")).slice(0, 200);
+      throw new Error(
+        `Faylni vaqtinchalik saqlashda xatolik: ${detail || `HTTP ${response.status}`}`,
+      );
+    }
     return ticket.path;
   }
 
@@ -281,7 +287,9 @@ export function Studio({ status }: { status: StudioStatus }) {
         </button>
         {!allowed && (
           <p className="mt-3 text-center text-sm text-destructive">
-            Bugungi {status.limit} ta bepul video tugadi. Ertaga yana urinib ko‘ring.
+            {status.backendReady === false
+              ? "Bazaga ulanib bo‘lmadi. Vercel’da DATABASE_URL sozlamasini tekshiring."
+              : `Bugungi ${status.limit} ta bepul video tugadi. Ertaga yana urinib ko‘ring.`}
           </p>
         )}
 

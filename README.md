@@ -23,14 +23,14 @@ JustCup converts an audio or video upload into a vertical MP4 where detected lyr
 
 - TanStack Start + React + Vite + Nitro (Vercel deployment).
 - Vercel hosts the website and server functions.
-- Existing Supabase project provides database/auth validation and private temporary media storage.
+- Neon Postgres stores daily usage; private Vercel Blob stores temporary media. The app does not depend on Supabase.
 - Groq Whisper handles transcription.
 - Telegram Bot API handles bot messages and video delivery.
 
 ## Local development
 
 ```sh
-bun install --frozen-lockfile
+bun install
 bun run dev
 ```
 
@@ -45,6 +45,6 @@ bun run build
 
 ## Deployment
 
-Import this repository into a **new Vercel project**. Do not replace the current live site while testing. Configure the environment variables and apply the private Storage bucket migration described in [DEPLOYMENT_CHECKLIST.md](./DEPLOYMENT_CHECKLIST.md). Use a separate Telegram test bot for Preview deployments; details are in [TEST_BOT_SETUP.md](./TEST_BOT_SETUP.md).
+Deploy through the existing Vercel project. Connect Neon Postgres and a private Vercel Blob store, preserve the existing `daily_usage` rows, and follow [DEPLOYMENT_CHECKLIST.md](./DEPLOYMENT_CHECKLIST.md). Use a separate Telegram test bot for Preview deployments; details are in [TEST_BOT_SETUP.md](./TEST_BOT_SETUP.md).
 
 Secrets are not included in this repository. Use `.env.example` as the variable-name reference only.

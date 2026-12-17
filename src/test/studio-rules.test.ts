@@ -10,6 +10,10 @@ describe("daily limit", () => {
     expect(canCreateVideo({ isAdmin: false, usedToday: 3 })).toBe(false);
   });
 
+  it("blocks uploads when the usage database is unavailable", () => {
+    expect(canCreateVideo({ isAdmin: false, usedToday: 0, backendReady: false })).toBe(false);
+  });
+
   it("never limits an admin", () => {
     expect(canCreateVideo({ isAdmin: true, usedToday: 500 })).toBe(true);
   });

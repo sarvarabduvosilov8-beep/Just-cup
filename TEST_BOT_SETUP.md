@@ -18,10 +18,10 @@ Set the following in Vercel Preview:
 - `SESSION_SECRET` — unique random Preview value.
 - `ADMIN_PASSWORD` — Preview-only admin password.
 - `PUBLIC_APP_URL` — exact HTTPS Preview URL.
-- `SUPABASE_URL`, `SUPABASE_PUBLISHABLE_KEY`, `SUPABASE_SERVICE_ROLE_KEY`.
-- `VITE_SUPABASE_URL`, `VITE_SUPABASE_PUBLISHABLE_KEY`.
+- `DATABASE_URL` — Preview Neon database/branch connection.
+- A private Vercel Blob store connected to the project; Vercel supplies its OIDC variables.
 
-Use a separate test Supabase project if you do not want Preview usage and temporary uploads mixed with production data. Apply the private `justcup-temp` bucket migration before testing.
+Do not use the production Telegram bot token in Preview. Import `daily_usage` to Neon before removing the old Supabase variables if current quotas and admin statistics need to be preserved.
 
 ## 3. Test
 
