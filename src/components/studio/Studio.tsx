@@ -1,8 +1,23 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useServerFn } from "@tanstack/react-start";
-import { Check, Download, ImagePlus, Loader2, RefreshCw, Send, Trash2, TriangleAlert, UploadCloud } from "lucide-react";
+import {
+  Check,
+  Download,
+  ImagePlus,
+  Loader2,
+  RefreshCw,
+  Send,
+  Trash2,
+  TriangleAlert,
+  UploadCloud,
+} from "lucide-react";
 import { useEffect, useRef, useState } from "react";
-import { createMediaUpload, deleteTempMedia, sendToTelegram, transcribeAudio } from "@/lib/studio.functions";
+import {
+  createMediaUpload,
+  deleteTempMedia,
+  sendToTelegram,
+  transcribeAudio,
+} from "@/lib/studio.functions";
 import { buildCodeLines, type CodeLine } from "@/lib/studio/code-lines";
 import { canCreateVideo, type StudioStatus } from "@/lib/studio/limits";
 import { DEFAULT_QUALITY, QUALITY_PRESETS, getQuality, type QualityId } from "@/lib/studio/quality";
@@ -12,11 +27,33 @@ import { DEFAULT_THEME, VIDEO_THEMES, type ThemeId } from "@/lib/studio/themes";
 import { cn } from "@/lib/utils";
 
 type Step = "decode" | "subtitles" | "render";
-type Phase = { kind: "idle" } | { kind: "working"; step: Step; progress: number } | { kind: "done" } | { kind: "error"; step: Step; message: string; detail: string | null };
+type Phase =
+  | { kind: "idle" }
+  | { kind: "working"; step: Step; progress: number }
+  | { kind: "done" }
+  | { kind: "error"; step: Step; message: string; detail: string | null };
 type Project = { title: string; audio: AudioBuffer; lines: CodeLine[]; sourceFile: File };
-type Result = { url: string; blob: Blob; title: string; fileName: string; quality: QualityId; theme: ThemeId; sizeMb: string; sourceFile: File; sourceFileName: string };
-type BotState = { kind: "idle" } | { kind: "sending" } | { kind: "sent" } | { kind: "error"; message: string; detail: string | null };
-type BackgroundSelection = { image: HTMLImageElement; url: string; fileName: string };
+type Result = {
+  url: string;
+  blob: Blob;
+  title: string;
+  fileName: string;
+  quality: QualityId;
+  theme: ThemeId;
+  sizeMb: string;
+  sourceFile: File;
+  sourceFileName: string;
+};
+type BotState =
+  | { kind: "idle" }
+  | { kind: "sending" }
+  | { kind: "sent" }
+  | { kind: "error"; message: string; detail: string | null };
+type BackgroundSelection = {
+  image: HTMLImageElement;
+  url: string;
+  fileName: string;
+};
 
 const MAX_BACKGROUND_IMAGE_BYTES = 20 * 1024 * 1024;
 
