@@ -1,6 +1,6 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useServerFn } from "@tanstack/react-start";
-import { Check, Download, Loader2, RefreshCw, Send, TriangleAlert, UploadCloud } from "lucide-react";
+import { Check, Download, ImagePlus, Loader2, RefreshCw, Send, Trash2, TriangleAlert, UploadCloud } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { createMediaUpload, deleteTempMedia, sendToTelegram, transcribeAudio } from "@/lib/studio.functions";
 import { buildCodeLines, type CodeLine } from "@/lib/studio/code-lines";
@@ -16,6 +16,9 @@ type Phase = { kind: "idle" } | { kind: "working"; step: Step; progress: number 
 type Project = { title: string; audio: AudioBuffer; lines: CodeLine[]; sourceFile: File };
 type Result = { url: string; blob: Blob; title: string; fileName: string; quality: QualityId; theme: ThemeId; sizeMb: string; sourceFile: File; sourceFileName: string };
 type BotState = { kind: "idle" } | { kind: "sending" } | { kind: "sent" } | { kind: "error"; message: string; detail: string | null };
+type BackgroundSelection = { image: HTMLImageElement; url: string; fileName: string };
+
+const MAX_BACKGROUND_IMAGE_BYTES = 20 * 1024 * 1024;
 
 const STEPS: { id: Step; label: string }[] = [
   { id: "decode", label: "Ovoz o‘qilmoqda" },
@@ -56,7 +59,12 @@ export function Studio({ status }: { status: StudioStatus }) {
   const resultUrl = useRef<string | null>(null);
   const sourceUrl = useRef<string | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
+  const backgroundInputRef = useRef<HTMLInputElement>(null);
+  const backgroundUrlRef = useRef<string | null>(null);
   const resultRef = useRef<HTMLElement>(null);
+  const [background, setBackground] = useState<BackgroundSelection | null>(null);
+  const [backgroundLoading, setBackgroundLoading] = useState(false);
+  const [backgroundError, setBackgroundError] = useState<string | null>(null);
   const [ready, setReady] = useState(false);
   const [initData, setInitData] = useState<string | null>(null);
   const [bot, setBot] = useState<BotState>({ kind: "idle" });
@@ -117,6 +125,7 @@ export function Studio({ status }: { status: StudioStatus }) {
     () => () => {
       if (resultUrl.current) URL.revokeObjectURL(resultUrl.current);
       if (sourceUrl.current) URL.revokeObjectURL(sourceUrl.current);
+      if (backgroundUrlRef.current) URL.revokeObjectURL(backgroundUrlRef.current);
     },
     [],
   );
@@ -128,7 +137,55 @@ export function Studio({ status }: { status: StudioStatus }) {
   const busy = phase.kind === "working";
   const allowed = canCreateVideo(status);
 
-  async function render(current: Project, target: QualityId, targetTheme: ThemeId = theme) {
+  function chooseBackground(file: File) {
+    setBackgroundError(null);
+    if (!file.type.startsWith("image/")) {
+      setBackgroundError("Fon uchun rasm faylini tanlang.");
+      return;
+    }
+    if (file.size > MAX_BACKGROUND_IMAGE_BYTES) {
+      setBackgroundError("Rasm hajmi 20 MB dan oshmasin.");
+      return;
+    }
+
+    setBackgroundLoading(true);
+    const url = URL.createObjectURL(file);
+    const image = new Image();
+    image.onload = () => {
+      if (image.naturalWidth * image.naturalHeight > 40_000_000) {
+        URL.revokeObjectURL(url);
+        setBackgroundLoading(false);
+        setBackgroundError("Rasm o‘lchami juda katta. Kichikroq rasm tanlang.");
+        return;
+      }
+      if (backgroundUrlRef.current) URL.revokeObjectURL(backgroundUrlRef.current);
+      backgroundUrlRef.current = url;
+      setBackground({ image, url, fileName: file.name });
+      setBackgroundLoading(false);
+      if (project.current) void render(project.current, quality, theme, image);
+    };
+    image.onerror = () => {
+      URL.revokeObjectURL(url);
+      setBackgroundLoading(false);
+      setBackgroundError("Rasmni ochib bo‘lmadi. Boshqa rasm tanlab ko‘ring.");
+    };
+    image.src = url;
+  }
+
+  function removeBackground() {
+    if (backgroundUrlRef.current) URL.revokeObjectURL(backgroundUrlRef.current);
+    backgroundUrlRef.current = null;
+    setBackground(null);
+    setBackgroundError(null);
+    if (project.current) void render(project.current, quality, theme, null);
+  }
+
+  async function render(
+    current: Project,
+    target: QualityId,
+    targetTheme: ThemeId = theme,
+    targetBackground?: HTMLImageElement | null,
+  ) {
     setPhase({ kind: "working", step: "render", progress: 0 });
     try {
       const preset = getQuality(target);
@@ -141,6 +198,7 @@ export function Studio({ status }: { status: StudioStatus }) {
         height: preset.height,
         bitrate: preset.bitrate,
         theme: targetTheme,
+        backgroundImage: targetBackground === undefined ? background?.image ?? null : targetBackground,
         onProgress: (progress) => setPhase({ kind: "working", step: "render", progress }),
       });
       if (resultUrl.current) URL.revokeObjectURL(resultUrl.current);
@@ -285,6 +343,56 @@ export function Studio({ status }: { status: StudioStatus }) {
             {fileName ?? "MP3, M4A, WAV, MP4 — 10 daqiqagacha"}
           </span>
         </button>
+        <input
+          ref={backgroundInputRef}
+          type="file"
+          accept="image/*"
+          className="sr-only"
+          aria-label="Video uchun orqa fon rasmi"
+          disabled={busy || backgroundLoading}
+          onChange={(event) => {
+            const file = event.target.files?.[0];
+            event.target.value = "";
+            if (file) chooseBackground(file);
+          }}
+        />
+        <div className="glass-soft mt-4 flex items-center gap-3 rounded-2xl p-3">
+          {background && (
+            <img
+              src={background.url}
+              alt="Tanlangan video foni"
+              className="h-20 w-14 shrink-0 rounded-xl object-cover"
+            />
+          )}
+          <div className="min-w-0 flex-1">
+            <p className="text-sm font-semibold">Orqa fon rasmi</p>
+            <p className="mt-0.5 truncate text-xs text-muted-foreground">
+              {backgroundLoading ? "Rasm yuklanmoqda…" : background?.fileName ?? "Ixtiyoriy rasm tanlang · 20 MB gacha"}
+            </p>
+            <div className="mt-2 flex gap-2">
+              <button
+                type="button"
+                disabled={busy || backgroundLoading}
+                onClick={() => backgroundInputRef.current?.click()}
+                className="glass-soft inline-flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-medium disabled:opacity-60"
+              >
+                <ImagePlus className="size-3.5" aria-hidden="true" />
+                {background ? "Rasmni almashtirish" : "Rasm tanlash"}
+              </button>
+              {background && (
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={removeBackground}
+                  className="glass-soft inline-flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-medium disabled:opacity-60"
+                >
+                  <Trash2 className="size-3.5" aria-hidden="true" /> Olib tashlash
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+        {backgroundError && <p role="alert" className="mt-2 text-sm text-destructive">{backgroundError}</p>}
         {!allowed && (
           <p className="mt-3 text-center text-sm text-destructive">
             {status.backendReady === false
@@ -446,7 +554,11 @@ export function Studio({ status }: { status: StudioStatus }) {
           >
             <Download className="size-5" aria-hidden="true" /> MP4 yuklab olish
           </a>
-          <p className="mt-2 text-center text-xs text-muted-foreground">Video siz yuklagan musiqa bilan birga saqlanadi.</p>
+          <p className="mt-2 text-center text-xs text-muted-foreground">
+            {initData
+              ? "Tayyor video bot chatiga avtomatik yuboriladi; yuborish holati quyida ko‘rinadi."
+              : "Video siz yuklagan musiqa bilan birga saqlanadi."}
+          </p>
           <a
             href={sourceUrl.current ?? undefined}
             download={result.sourceFileName}

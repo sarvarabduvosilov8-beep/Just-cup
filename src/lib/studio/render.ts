@@ -22,9 +22,11 @@ export type RenderOptions = {
   onProgress: (fraction: number) => void;
   signal?: AbortSignal;
   theme?: ThemeId;
+  backgroundImage?: HTMLImageElement | null;
 };
 
 const FPS = 30;
+const VISUALIZER_BARS = 40;
 const MONO = '"JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace';
 
 const LINE_ALPHA = [1, 0.95, 0.72, 0.52, 0.38, 0.26, 0.16];
@@ -57,13 +59,43 @@ function makeGrain(): HTMLCanvasElement {
   return canvas;
 }
 
+function prepareBackgroundImage(image: HTMLImageElement, width: number, height: number): HTMLCanvasElement {
+  if (!image.naturalWidth || !image.naturalHeight) {
+    throw new StudioError("Orqa fon rasmini ochib bo‘lmadi.", "Rasmning o‘lchami aniqlanmadi");
+  }
+  const canvas = document.createElement("canvas");
+  canvas.width = width;
+  canvas.height = height;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) throw new StudioError("Brauzer video chizishni qo‘llab-quvvatlamadi.", "canvas 2d context yo‘q");
+  const scale = Math.max(width / image.naturalWidth, height / image.naturalHeight);
+  const drawWidth = image.naturalWidth * scale;
+  const drawHeight = image.naturalHeight * scale;
+  ctx.drawImage(image, (width - drawWidth) / 2, (height - drawHeight) / 2, drawWidth, drawHeight);
+  const overlay = ctx.createLinearGradient(0, 0, 0, height);
+  overlay.addColorStop(0, "rgba(5, 7, 13, 0.4)");
+  overlay.addColorStop(0.55, "rgba(5, 7, 13, 0.62)");
+  overlay.addColorStop(1, "rgba(5, 7, 13, 0.78)");
+  ctx.fillStyle = overlay;
+  ctx.fillRect(0, 0, width, height);
+  return canvas;
+}
+
 function roundRect(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, r: number) {
   ctx.beginPath();
   if (typeof ctx.roundRect === "function") ctx.roundRect(x, y, w, h, r);
   else ctx.rect(x, y, w, h);
 }
 
-function createPainter(canvas: HTMLCanvasElement, lines: CodeLine[], title: string, duration: number, themeId: ThemeId) {
+function createPainter(
+  canvas: HTMLCanvasElement,
+  lines: CodeLine[],
+  title: string,
+  duration: number,
+  themeId: ThemeId,
+  audio: AudioBuffer,
+  backgroundImage: HTMLImageElement | null,
+) {
   const theme = getTheme(themeId);
   const colors: Record<Role, string> = {
     comment: theme.muted, first: theme.text, plain: theme.text, arg: theme.argument, pronoun: theme.accent, punct: theme.punctuation,
@@ -73,6 +105,7 @@ function createPainter(canvas: HTMLCanvasElement, lines: CodeLine[], title: stri
   const ctx: CanvasRenderingContext2D = context;
   const W = canvas.width;
   const H = canvas.height;
+  const photoBackground = backgroundImage ? prepareBackgroundImage(backgroundImage, W, H) : null;
   const u = W / 720;
   const font = 62 * u;
   const lineH = 118 * u;
@@ -163,6 +196,54 @@ function createPainter(canvas: HTMLCanvasElement, lines: CodeLine[], title: stri
   }
   const cursorOn = cursorSprite(true);
   const cursorOff = cursorSprite(false);
+  const audioChannels = Array.from(
+    { length: Math.min(2, audio.numberOfChannels) },
+    (_, channel) => audio.getChannelData(channel),
+  );
+
+  function paintBackground() {
+    if (photoBackground) {
+      ctx.drawImage(photoBackground, 0, 0);
+    } else {
+      ctx.fillStyle = theme.background;
+      ctx.fillRect(0, 0, W, H);
+    }
+  }
+
+  function drawVisualizer(frame: number) {
+    const start = Math.floor((frame * audio.sampleRate) / FPS);
+    const end = Math.min(audio.length, Math.floor(((frame + 1) * audio.sampleRate) / FPS));
+    if (end <= start) return;
+    const totalWidth = W * 0.82;
+    const gap = 3 * u;
+    const barWidth = (totalWidth - gap * (VISUALIZER_BARS - 1)) / VISUALIZER_BARS;
+    const left = (W - totalWidth) / 2;
+    const baseline = H * 0.925;
+    const maxHeight = H * 0.038;
+    ctx.save();
+    ctx.fillStyle = theme.accent;
+    ctx.shadowColor = theme.glow;
+    ctx.shadowBlur = 8 * u;
+    ctx.globalAlpha = 0.78;
+    for (let bar = 0; bar < VISUALIZER_BARS; bar++) {
+      const from = start + Math.floor((bar * (end - start)) / VISUALIZER_BARS);
+      const to = Math.max(from + 1, start + Math.floor(((bar + 1) * (end - start)) / VISUALIZER_BARS));
+      let sum = 0;
+      let samples = 0;
+      for (const channel of audioChannels) {
+        for (let i = from; i < Math.min(end, to); i++) {
+          const value = channel[i] ?? 0;
+          sum += value * value;
+          samples++;
+        }
+      }
+      const rms = samples > 0 ? Math.sqrt(sum / samples) : 0;
+      const height = Math.max(2 * u, maxHeight * Math.min(1, Math.sqrt(rms) * 1.75));
+      roundRect(ctx, left + bar * (barWidth + gap), baseline - height, barWidth, height, barWidth / 2);
+      ctx.fill();
+    }
+    ctx.restore();
+  }
 
   function typed(line: CodeLine, t: number): number {
     let n = 0;
@@ -261,8 +342,7 @@ function createPainter(canvas: HTMLCanvasElement, lines: CodeLine[], title: stri
 
   function drawCard(alpha: number) {
     ctx.globalAlpha = alpha;
-    ctx.fillStyle = theme.background;
-    ctx.fillRect(0, 0, W, H);
+    paintBackground();
     const cx = W / 2;
     const cy = H * 0.52;
     const r = W * 0.19;
@@ -322,8 +402,7 @@ function createPainter(canvas: HTMLCanvasElement, lines: CodeLine[], title: stri
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.globalAlpha = 1;
     ctx.globalCompositeOperation = "source-over";
-    ctx.fillStyle = theme.background;
-    ctx.fillRect(0, 0, W, H);
+    paintBackground();
     ctx.textBaseline = "middle";
 
     const rot = Math.sin(t * 0.4) * 0.035 + Math.sin(t * 0.17 + 1) * 0.02;
@@ -356,6 +435,7 @@ function createPainter(canvas: HTMLCanvasElement, lines: CodeLine[], title: stri
     ctx.fillRect(0, 0, W, H);
 
     if (hasCard && t > cardStart) drawCard(Math.min(1, (t - cardStart) / 0.6));
+    drawVisualizer(frame);
 
     ctx.globalAlpha = 0.045;
     const ox = (frame * 73) % 256;
@@ -408,7 +488,15 @@ export async function renderVideo(options: RenderOptions): Promise<Blob> {
   const canvas = document.createElement("canvas");
   canvas.width = width;
   canvas.height = height;
-  const paint = createPainter(canvas, options.lines, options.title, audio.duration, options.theme ?? DEFAULT_THEME);
+  const paint = createPainter(
+    canvas,
+    options.lines,
+    options.title,
+    audio.duration,
+    options.theme ?? DEFAULT_THEME,
+    audio,
+    options.backgroundImage ?? null,
+  );
 
   const output = new Output({ format, target: new BufferTarget() });
   const videoSource = new CanvasSource(canvas, { codec: videoCodec, bitrate, keyFrameInterval: 2 });
