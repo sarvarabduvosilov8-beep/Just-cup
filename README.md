@@ -23,7 +23,7 @@ JustCup converts an audio or video upload into a vertical MP4 where detected lyr
 
 - TanStack Start + React + Vite + Nitro (Vercel deployment).
 - Vercel hosts the website and server functions.
-- Neon Postgres stores daily usage; private Vercel Blob stores temporary media. The app does not depend on Supabase.
+- Neon Postgres stores daily usage; private Vercel Blob stores temporary media. The old Supabase project is read once only to migrate existing usage history.
 - Groq Whisper handles transcription.
 - Telegram Bot API handles bot messages and video delivery.
 

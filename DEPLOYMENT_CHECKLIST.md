@@ -1,6 +1,6 @@
 # JustCup — Vercel deployment checklist
 
-JustCup runs on Vercel and uses Neon Postgres for daily usage counters and Vercel Blob for private temporary media. No Supabase client, database, authentication, or storage is required.
+JustCup runs on Vercel with Neon Postgres for daily usage counters and private Vercel Blob for temporary media. Supabase is used only for the one-time import of existing usage history; there is no ongoing Supabase runtime dependency.
 
 ## 1. Keep the existing Vercel project
 
@@ -8,13 +8,13 @@ Use the existing JustCup Vercel project and domain. Do not create another app or
 
 ## 2. Connect Neon Postgres
 
-1. In the existing Vercel project, open **Integrations** or **Storage** and connect a Neon Postgres database. Choose the Neon-managed or Vercel-managed integration that is available to your account.
-2. Add the database connection string to the deployment environments as the server-only variable `DATABASE_URL`. Use the pooled connection string if Neon offers one.
-3. Run `drizzle/migrations/0000_create_daily_usage.sql` in the Neon SQL Editor. The app also creates this table on first use, but applying the SQL first makes setup errors easier to spot.
+The existing Vercel project is connected to the free `justcup-neon` database. Vercel supplies `DATABASE_URL` for Preview and Production. The app creates its tables automatically on first request; `drizzle/migrations/0000_create_daily_usage.sql` is also available for manual setup.
 
 ### Preserve existing Supabase usage statistics
 
-The only persistent Supabase table this app uses is `daily_usage`. Temporary media is deleted after processing and does not need to be migrated. Before removing the old Supabase environment variables, run this query in the old Supabase SQL Editor. It produces one `INSERT` statement containing the existing usage history:
+On the first database request in Production, the server imports the old `daily_usage` table from Supabase using the existing server-only `SUPABASE_URL` and `SUPABASE_SERVICE_ROLE_KEY` values. It upserts the rows into Neon once and records completion in `justcup_migrations`. Keep those two old variables until Vercel function logs show `[database] imported ... legacy daily_usage rows`; then they can be removed. Temporary media is short-lived and is not migrated.
+
+If the automatic import reports an error, leave the Supabase values in place and use the manual SQL export/import procedure below as a fallback:
 
 ```sql
 SELECT CASE
@@ -29,7 +29,7 @@ END AS migration_sql
 FROM public.daily_usage;
 ```
 
-Copy the returned statement and run it in the Neon SQL Editor after creating the table. This preserves today's free-use counters and the admin's seven-day statistics. If the old table has no rows, there is nothing to import.
+Copy the generated statement into the Neon SQL Editor. This preserves today's free-use counters and the admin's seven-day statistics.
 
 ## 3. Connect private Vercel Blob
 

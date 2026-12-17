@@ -5,3 +5,8 @@ CREATE TABLE IF NOT EXISTS public.daily_usage (
   updated_at timestamptz NOT NULL DEFAULT now(),
   PRIMARY KEY (visitor_key, day)
 );
+
+CREATE TABLE IF NOT EXISTS public.justcup_migrations (
+  migration_key text PRIMARY KEY,
+  completed_at timestamptz NOT NULL DEFAULT now()
+);

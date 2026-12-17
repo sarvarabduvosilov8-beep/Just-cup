@@ -21,7 +21,7 @@ Set the following in Vercel Preview:
 - `DATABASE_URL` — Preview Neon database/branch connection.
 - A private Vercel Blob store connected to the project; Vercel supplies its OIDC variables.
 
-Do not use the production Telegram bot token in Preview. Import `daily_usage` to Neon before removing the old Supabase variables if current quotas and admin statistics need to be preserved.
+Do not use the production Telegram bot token in Preview. Production imports `daily_usage` once from Supabase automatically; keep its server-only variables until Vercel logs confirm completion.
 
 ## 3. Test
 

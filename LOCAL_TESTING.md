@@ -7,7 +7,7 @@
 3. Keep all secrets server-side; never prefix secrets with `VITE_`.
 4. Connect a Neon database and set `DATABASE_URL`; the app creates `daily_usage` automatically, or you can apply `drizzle/migrations/0000_create_daily_usage.sql` in the Neon SQL Editor.
 5. Connect a private Vercel Blob store to the Vercel project. Vercel supplies its OIDC credentials and `BLOB_STORE_ID` automatically.
-6. Import existing `daily_usage` rows from Supabase if the free-use counters and admin history must carry over; see `DEPLOYMENT_CHECKLIST.md`.
+6. In Production, the first database request automatically imports existing `daily_usage` rows from Supabase when the legacy server-only variables are present; see `DEPLOYMENT_CHECKLIST.md`.
 
 ## Environment
 
