@@ -78,7 +78,7 @@ describe("telegram bot replies", () => {
     const { replyForUpdate } = await import("@/lib/studio/bot-replies");
     const reply = replyForUpdate({ message: { chat, audio: { file_id: "AbC_123-xyz", file_size: 1000, title: "My Song" } } }, app);
     const button = reply?.reply_markup?.inline_keyboard[0]?.[0];
-    expect(button && "web_app" in button ? button.web_app.url : null).toBe(`${app}?tgfile=AbC_123-xyz&tgname=My%20Song`);
+    expect(button && "web_app" in button ? button.web_app.url : null).toBe(`${app}?tgfile=AbC_123-xyz&tgname=My%20Song.mp3`);
   });
 
   it("does not offer files over 20 MB, and stays silent in groups", async () => {

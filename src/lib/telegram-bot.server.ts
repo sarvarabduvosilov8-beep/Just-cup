@@ -39,7 +39,7 @@ export async function boundedTelegramDownload(download: Response, maxBytes = BOT
   }
 
   const reader = download.body.getReader();
-  const chunks: ArrayBuffer[] = [];
+  const chunks: Uint8Array[] = [];
   let totalBytes = 0;
   try {
     while (true) {
@@ -50,8 +50,7 @@ export async function boundedTelegramDownload(download: Response, maxBytes = BOT
         await reader.cancel().catch(() => undefined);
         return fail(413, "Fayl 20 MB dan katta.", "stream-size");
       }
-      // Copy into a standalone ArrayBuffer so BlobPart typing and ownership are unambiguous.
-      chunks.push(new Uint8Array(value).buffer);
+      chunks.push(new Uint8Array(value));
     }
   } catch (error) {
     await reader.cancel().catch(() => undefined);
@@ -59,7 +58,14 @@ export async function boundedTelegramDownload(download: Response, maxBytes = BOT
     return fail(502, "Faylni yuklab bo‘lmadi.", "download stream failed");
   }
 
-  return new Response(new Blob(chunks), {
+  const body = new Uint8Array(totalBytes);
+  let offset = 0;
+  for (const chunk of chunks) {
+    body.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+
+  return new Response(body, {
     headers: {
       "Content-Type": download.headers.get("Content-Type") ?? "application/octet-stream",
       "Content-Length": String(totalBytes),
