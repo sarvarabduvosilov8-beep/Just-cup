@@ -13,6 +13,12 @@ import {
   getThemeRoleColors,
 } from "@/lib/studio/lyric-style";
 import { getTheme } from "@/lib/studio/themes";
+import {
+  areVideoCardsEqual,
+  DEFAULT_VIDEO_CARDS,
+  getVideoSequenceDuration,
+  getVideoSequencePosition,
+} from "@/lib/studio/video-cards";
 
 describe("daily limit", () => {
   it("lets a visitor create 3 videos a day and blocks the 4th", () => {
@@ -102,6 +108,32 @@ describe("lyric styling", () => {
     expect(
       getLyricPreviewEffect({ ...DEFAULT_LYRIC_STYLE, readability: "shadow" }, "#ffffff", 1).textShadow,
     ).toContain("rgba(0,0,0,0.95)");
+  });
+});
+
+describe("opening and closing video cards", () => {
+  it("keeps the original video duration and lyric timeline when cards are unused", () => {
+    expect(getVideoSequenceDuration(12, DEFAULT_VIDEO_CARDS)).toBe(12);
+    expect(getVideoSequencePosition(4, 12, DEFAULT_VIDEO_CARDS)).toEqual({ kind: "lyrics", time: 4 });
+  });
+
+  it("ignores edits to disabled cards when deciding whether a render is stale", () => {
+    const untouched = {
+      opening: { ...DEFAULT_VIDEO_CARDS.opening, text: "Ignored while disabled", duration: 8 },
+      closing: { ...DEFAULT_VIDEO_CARDS.closing, background: "photo" as const },
+    };
+    expect(areVideoCardsEqual(DEFAULT_VIDEO_CARDS, untouched)).toBe(true);
+  });
+
+  it("places enabled cards before and after the lyric segment", () => {
+    const cards = {
+      opening: { enabled: true, text: "Song title", background: "theme" as const, duration: 2 },
+      closing: { enabled: true, text: "Thanks", background: "photo" as const, duration: 4 },
+    };
+    expect(getVideoSequenceDuration(12, cards)).toBe(18);
+    expect(getVideoSequencePosition(1, 12, cards)).toMatchObject({ kind: "opening", time: 1 });
+    expect(getVideoSequencePosition(2, 12, cards)).toMatchObject({ kind: "lyrics", time: 0 });
+    expect(getVideoSequencePosition(14, 12, cards)).toMatchObject({ kind: "closing", time: 0 });
   });
 });
 

@@ -5,6 +5,7 @@ import {
   Download,
   ImagePlus,
   Loader2,
+  Pause,
   Play,
   RefreshCw,
   RotateCcw,
@@ -50,6 +51,18 @@ import {
   LYRIC_SIZE_MIN,
   type LyricStyle,
 } from "@/lib/studio/lyric-style";
+import {
+  areVideoCardsEqual,
+  copyVideoCards,
+  DEFAULT_VIDEO_CARDS,
+  getVideoSequenceDuration,
+  getVideoSequencePosition,
+  VIDEO_CARD_DURATION_MAX,
+  VIDEO_CARD_DURATION_MIN,
+  type VideoCardBackground,
+  type VideoCardId,
+  type VideoCards,
+} from "@/lib/studio/video-cards";
 import { DEFAULT_THEME, getTheme, VIDEO_THEMES, type ThemeId } from "@/lib/studio/themes";
 import { cn } from "@/lib/utils";
 
@@ -76,6 +89,7 @@ type Result = {
   theme: ThemeId;
   layout: ExportLayoutId;
   lyricStyle: LyricStyle;
+  videoCards: VideoCards;
   lineStarts: number[];
   sizeMb: string;
   sourceFile: File;
@@ -98,6 +112,11 @@ const STEPS: { id: Step; label: string }[] = [
   { id: "decode", label: "Ovoz o‘qilmoqda" },
   { id: "subtitles", label: "Whisper so‘zlarni yozmoqda" },
   { id: "render", label: "Video chizilmoqda" },
+];
+
+const VIDEO_CARD_CONTROLS: { id: VideoCardId; label: string }[] = [
+  { id: "opening", label: "Kirish kartasi" },
+  { id: "closing", label: "Yakun kartasi" },
 ];
 
 function titleOf(file: File): string {
@@ -148,6 +167,9 @@ export function Studio({ status }: { status: StudioStatus }) {
   const [layout, setLayout] = useState<ExportLayoutId>(DEFAULT_EXPORT_LAYOUT);
   const [theme, setTheme] = useState<ThemeId>(DEFAULT_THEME);
   const [lyricStyle, setLyricStyle] = useState<LyricStyle>(DEFAULT_LYRIC_STYLE);
+  const [videoCards, setVideoCards] = useState<VideoCards>(DEFAULT_VIDEO_CARDS);
+  const [sequencePreviewTime, setSequencePreviewTime] = useState(0);
+  const [sequencePreviewPlaying, setSequencePreviewPlaying] = useState(false);
   const [phase, setPhase] = useState<Phase>({ kind: "idle" });
   const [fileName, setFileName] = useState<string | null>(null);
   const [lines, setLines] = useState<CodeLine[]>([]);
@@ -161,6 +183,7 @@ export function Studio({ status }: { status: StudioStatus }) {
   const backgroundInputRef = useRef<HTMLInputElement>(null);
   const backgroundUrlRef = useRef<string | null>(null);
   const resultRef = useRef<HTMLElement>(null);
+  const sequencePreviewTimeRef = useRef(0);
   const [background, setBackground] = useState<BackgroundSelection | null>(null);
   const [backgroundLoading, setBackgroundLoading] = useState(false);
   const [backgroundError, setBackgroundError] = useState<string | null>(null);
@@ -282,6 +305,7 @@ export function Studio({ status }: { status: StudioStatus }) {
       result.theme !== theme ||
       result.layout !== layout ||
       !areLyricStylesEqual(result.lyricStyle, lyricStyle) ||
+      !areVideoCardsEqual(result.videoCards, videoCards) ||
       result.lineStarts.some(
         (start, index) =>
           Math.abs(start - (currentProject?.lines[index]?.start ?? start)) > 0.001,
@@ -309,6 +333,44 @@ export function Studio({ status }: { status: StudioStatus }) {
   const resultDimensions = result
     ? getLayoutDimensions(getQuality(result.quality), result.layout)
     : null;
+  const sequenceDuration = getVideoSequenceDuration(duration, videoCards);
+  const sequencePosition = getVideoSequencePosition(sequencePreviewTime, duration, videoCards);
+  const sequenceCard = sequencePosition.kind === "lyrics" ? null : sequencePosition.card;
+  const sequenceBackground =
+    sequencePosition.kind === "lyrics" || sequenceCard?.background === "photo" ? background : null;
+  const hasVideoCards = videoCards.opening.enabled || videoCards.closing.enabled;
+  const sequenceLabel =
+    sequencePosition.kind === "opening"
+      ? "Kirish kartasi"
+      : sequencePosition.kind === "closing"
+        ? "Yakun kartasi"
+        : "Qo‘shiq matni";
+
+  useEffect(() => {
+    sequencePreviewTimeRef.current = sequencePreviewTime;
+  }, [sequencePreviewTime]);
+
+  useEffect(() => {
+    if (!sequencePreviewPlaying) return;
+    const startedAt = performance.now() - sequencePreviewTimeRef.current * 1000;
+    const timer = window.setInterval(() => {
+      const nextTime = Math.min(sequenceDuration, (performance.now() - startedAt) / 1000);
+      setSequencePreviewTime(nextTime);
+      const position = getVideoSequencePosition(nextTime, duration, videoCards);
+      const audio = audioRef.current;
+      if (position.kind === "lyrics") {
+        setPreviewTime(position.time);
+        if (audio) {
+          audio.pause();
+          if (Math.abs(audio.currentTime - position.time) > 0.12) audio.currentTime = position.time;
+        }
+      } else {
+        audio?.pause();
+      }
+      if (nextTime >= sequenceDuration) setSequencePreviewPlaying(false);
+    }, 80);
+    return () => window.clearInterval(timer);
+  }, [sequencePreviewPlaying, sequenceDuration, duration, videoCards]);
 
   function chooseBackground(file: File) {
     setBackgroundError(null);
@@ -360,6 +422,7 @@ export function Studio({ status }: { status: StudioStatus }) {
     targetBackground?: HTMLImageElement | null,
     targetLayout: ExportLayoutId = layout,
     targetLyricStyle: LyricStyle = lyricStyle,
+    targetVideoCards: VideoCards = videoCards,
   ) {
     setPhase({ kind: "working", step: "render", progress: 0 });
     try {
@@ -375,6 +438,7 @@ export function Studio({ status }: { status: StudioStatus }) {
         bitrate: preset.bitrate,
         theme: targetTheme,
         lyricStyle: targetLyricStyle,
+        videoCards: targetVideoCards,
         backgroundImage:
           targetBackground === undefined ? (background?.image ?? null) : targetBackground,
         onProgress: (progress) => setPhase({ kind: "working", step: "render", progress }),
@@ -391,6 +455,7 @@ export function Studio({ status }: { status: StudioStatus }) {
         theme: targetTheme,
         layout: targetLayout,
         lyricStyle: { ...targetLyricStyle },
+        videoCards: copyVideoCards(targetVideoCards),
       };
       // inside the Telegram bot the finished video is also delivered to the chat automatically
       if (initData) void sendToBot(next, initData);
@@ -409,6 +474,45 @@ export function Studio({ status }: { status: StudioStatus }) {
     } catch (error) {
       fail("render", error);
     }
+  }
+
+  function updateVideoCard(id: VideoCardId, patch: Partial<VideoCards[VideoCardId]>) {
+    setSequencePreviewPlaying(false);
+    setSequencePreviewTime(0);
+    setVideoCards((current) => ({ ...current, [id]: { ...current[id], ...patch } }));
+  }
+
+  function seekSequencePreview(time: number) {
+    const nextTime = Math.min(sequenceDuration, Math.max(0, time));
+    sequencePreviewTimeRef.current = nextTime;
+    setSequencePreviewTime(nextTime);
+    const position = getVideoSequencePosition(nextTime, duration, videoCards);
+    if (position.kind === "lyrics") {
+      setPreviewTime(position.time);
+      if (audioRef.current) {
+        audioRef.current.pause();
+        audioRef.current.currentTime = position.time;
+      }
+    } else {
+      audioRef.current?.pause();
+    }
+  }
+
+  function toggleSequencePreview() {
+    if (sequencePreviewPlaying) {
+      setSequencePreviewPlaying(false);
+      return;
+    }
+    const startAt = sequencePreviewTime >= sequenceDuration ? 0 : sequencePreviewTime;
+    sequencePreviewTimeRef.current = startAt;
+    setSequencePreviewTime(startAt);
+    const position = getVideoSequencePosition(startAt, duration, videoCards);
+    audioRef.current?.pause();
+    if (position.kind === "lyrics") {
+      setPreviewTime(position.time);
+      if (audioRef.current) audioRef.current.currentTime = position.time;
+    }
+    setSequencePreviewPlaying(true);
   }
 
   function updateLineStart(index: number, requestedStart: number) {
@@ -449,6 +553,8 @@ export function Studio({ status }: { status: StudioStatus }) {
     setResult(null);
     setLines([]);
     setPreviewTime(0);
+    setSequencePreviewPlaying(false);
+    setSequencePreviewTime(0);
     if (resultUrl.current) URL.revokeObjectURL(resultUrl.current);
     if (sourceUrl.current) URL.revokeObjectURL(sourceUrl.current);
     resultUrl.current = null;
@@ -897,6 +1003,176 @@ export function Studio({ status }: { status: StudioStatus }) {
             Uslubni almashtirsangiz, videoga qo‘llash uchun qayta yarating.
           </p>
         </fieldset>
+      </section>
+
+      <section className="glass rounded-3xl p-5">
+        <fieldset disabled={busy || sequencePreviewPlaying}>
+          <legend className="mb-3 text-xs font-medium tracking-wide text-muted-foreground uppercase">
+            Kirish va yakun kartalari
+          </legend>
+          <div className="space-y-3">
+            {VIDEO_CARD_CONTROLS.map(({ id, label }) => {
+              const card = videoCards[id];
+              const textId = `video-card-${id}-text`;
+              const backgroundId = `video-card-${id}-background`;
+              return (
+                <article key={id} className="glass-soft rounded-2xl p-3">
+                  <div className="flex items-center justify-between gap-3">
+                    <h3 className="text-sm font-semibold">{label}</h3>
+                    <button
+                      type="button"
+                      aria-pressed={card.enabled}
+                      aria-label={`${label} ${card.enabled ? "o‘chirish" : "yoqish"}`}
+                      onClick={() => updateVideoCard(id, { enabled: !card.enabled })}
+                      className={cn(
+                        "rounded-xl px-3 py-1.5 text-xs font-medium transition",
+                        card.enabled ? "btn-neon" : "glass-soft text-muted-foreground hover:text-foreground",
+                      )}
+                    >
+                      {card.enabled ? "Yoqilgan" : "Qo‘shish"}
+                    </button>
+                  </div>
+                  <label htmlFor={textId} className="mt-3 block">
+                    <span className="mb-1 block text-xs text-muted-foreground">Kartadagi matn</span>
+                    <textarea
+                      id={textId}
+                      rows={2}
+                      maxLength={180}
+                      value={card.text}
+                      placeholder={currentProject?.title ?? "Qo‘shiq nomi"}
+                      onChange={(event) => updateVideoCard(id, { text: event.currentTarget.value })}
+                      className="w-full resize-y rounded-xl border border-border bg-background/70 px-3 py-2 text-sm text-foreground outline-none placeholder:text-muted-foreground focus-visible:ring-2 focus-visible:ring-ring"
+                    />
+                  </label>
+                  <div className="mt-3 grid grid-cols-2 gap-3">
+                    <label htmlFor={backgroundId} className="min-w-0">
+                      <span className="mb-1 block text-xs text-muted-foreground">Fon</span>
+                      <select
+                        id={backgroundId}
+                        value={card.background}
+                        onChange={(event) =>
+                          updateVideoCard(id, {
+                            background: event.currentTarget.value as VideoCardBackground,
+                          })
+                        }
+                        className="w-full rounded-xl border border-border bg-background/70 px-2 py-2 text-xs text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                      >
+                        <option value="theme">Joriy tema</option>
+                        <option value="photo" disabled={!background}>Tanlangan rasm</option>
+                      </select>
+                    </label>
+                    <label className="min-w-0">
+                      <span className="mb-1 flex items-center justify-between gap-2 text-xs text-muted-foreground">
+                        <span>Davomiyligi</span>
+                        <span className="font-mono text-foreground">{card.duration.toFixed(1)} s</span>
+                      </span>
+                      <input
+                        type="range"
+                        min={VIDEO_CARD_DURATION_MIN}
+                        max={VIDEO_CARD_DURATION_MAX}
+                        step={0.5}
+                        value={card.duration}
+                        aria-label={`${label} davomiyligi`}
+                        onChange={(event) =>
+                          updateVideoCard(id, { duration: Number(event.currentTarget.value) })
+                        }
+                        className="mt-1 w-full accent-primary"
+                      />
+                    </label>
+                  </div>
+                </article>
+              );
+            })}
+          </div>
+        </fieldset>
+
+        {hasVideoCards && (
+          <div className="glass-soft mt-4 rounded-2xl p-3">
+            <div className="flex items-center justify-between gap-3">
+              <div className="min-w-0">
+                <p className="text-sm font-semibold">Ketma-ket ko‘rinish</p>
+                <p className="mt-0.5 truncate text-xs text-muted-foreground">
+                  {sequenceLabel} · {formatTime(sequencePosition.time)}
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={busy || !currentProject || sequenceDuration <= 0}
+                aria-label={sequencePreviewPlaying ? "Ko‘rinishni to‘xtatish" : "Ketma-ket ko‘rish"}
+                onClick={toggleSequencePreview}
+                className="btn-neon grid size-10 shrink-0 place-items-center rounded-xl disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                {sequencePreviewPlaying ? (
+                  <Pause className="size-4" aria-hidden="true" />
+                ) : (
+                  <Play className="size-4" aria-hidden="true" />
+                )}
+              </button>
+            </div>
+            <div
+              className="relative mx-auto mt-3 grid max-w-full place-items-center overflow-hidden rounded-2xl border border-white/10 px-3 py-4"
+              style={{
+                aspectRatio: `${selectedLayout.aspectWidth} / ${selectedLayout.aspectHeight}`,
+                width: `${176 * selectedLayout.aspectWidth / selectedLayout.aspectHeight}px`,
+                height: "176px",
+                backgroundColor: previewTheme.background,
+              }}
+              role="img"
+              aria-label={`${sequenceLabel} oldindan ko‘rinishi`}
+            >
+              {sequenceBackground && (
+                <img src={sequenceBackground.url} alt="" className="absolute inset-0 size-full object-cover" />
+              )}
+              {(sequencePosition.kind === "lyrics" || sequenceBackground) && (
+                <span className="absolute inset-0 bg-gradient-to-b from-black/40 via-black/60 to-black/80" />
+              )}
+              {sequencePosition.kind === "lyrics" ? (
+                <p
+                  className="relative z-10 line-clamp-3 w-full max-w-[88%] font-bold leading-tight"
+                  style={{
+                    fontFamily: previewFont,
+                    fontSize: `${Math.max(12, 22 * (lyricStyle.size / 100))}px`,
+                    textAlign: previewAlignment,
+                    ...previewEffect,
+                  }}
+                >
+                  {previewPieces.length > 0
+                    ? previewPieces.map((piece, index) => (
+                        <span key={index} style={{ color: piece.color }}>{piece.text}</span>
+                      ))
+                    : <span style={{ color: previewColor }}>Qo‘shiq matni shu yerda ko‘rinadi</span>}
+                </p>
+              ) : (
+                <p
+                  className="relative z-10 line-clamp-5 w-full max-w-[88%] whitespace-pre-line break-words text-center font-bold leading-tight"
+                  style={{
+                    fontFamily: previewFont,
+                    fontSize: `${Math.max(12, 22 * (lyricStyle.size / 100))}px`,
+                    color: previewTheme.text,
+                    ...previewEffect,
+                  }}
+                >
+                  {sequencePosition.card.text.trim() || currentProject?.title || "Qo‘shiq nomi"}
+                </p>
+              )}
+            </div>
+            <div className="mt-3 flex items-center justify-between font-mono text-[10px] text-muted-foreground">
+              <span>{formatTime(sequencePreviewTime)}</span>
+              <span>{formatTime(sequenceDuration)}</span>
+            </div>
+            <input
+              type="range"
+              min={0}
+              max={sequenceDuration}
+              step={0.05}
+              value={Math.min(sequencePreviewTime, sequenceDuration)}
+              disabled={busy || sequenceDuration <= 0 || sequencePreviewPlaying}
+              aria-label="Video ketma-ketligini ko‘rish"
+              onChange={(event) => seekSequencePreview(Number(event.currentTarget.value))}
+              className="mt-1 w-full accent-primary"
+            />
+          </div>
+        )}
       </section>
 
       {lines.length > 0 && currentProject && (

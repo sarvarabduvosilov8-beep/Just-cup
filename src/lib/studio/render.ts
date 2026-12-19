@@ -18,6 +18,11 @@ import {
   getThemeRoleColors,
   type LyricStyle,
 } from "./lyric-style";
+import {
+  DEFAULT_VIDEO_CARDS,
+  type VideoCard,
+  type VideoCards,
+} from "./video-cards";
 import { DEFAULT_THEME, getTheme, type ThemeId } from "./themes";
 
 export type RenderOptions = {
@@ -32,6 +37,7 @@ export type RenderOptions = {
   theme?: ThemeId;
   backgroundImage?: HTMLImageElement | null;
   lyricStyle?: LyricStyle;
+  videoCards?: VideoCards;
 };
 
 const FPS = 30;
@@ -96,6 +102,116 @@ function roundRect(ctx: CanvasRenderingContext2D, x: number, y: number, w: numbe
   else ctx.rect(x, y, w, h);
 }
 
+function createVideoCardPainter(
+  canvas: HTMLCanvasElement,
+  card: VideoCard,
+  title: string,
+  themeId: ThemeId,
+  backgroundImage: HTMLImageElement | null,
+  lyricStyle: LyricStyle,
+) {
+  const context = canvas.getContext("2d", { alpha: false });
+  if (!context) throw new StudioError("Brauzer video chizishni qo‘llab-quvvatlamadi.", "canvas 2d context yo‘q");
+  const ctx: CanvasRenderingContext2D = context;
+  const W = canvas.width;
+  const H = canvas.height;
+  const theme = getTheme(themeId);
+  const u = Math.min(W, H) / 720;
+  const photoBackground = card.background === "photo" && backgroundImage
+    ? prepareBackgroundImage(backgroundImage, W, H)
+    : null;
+  const maxWidth = W * 0.82;
+  const fontFamily = getLyricFontFamily(lyricStyle.font);
+  const sizeScale = lyricStyle.size / 100;
+  const baseFont = Math.min(68 * u, H * 0.1) * sizeScale;
+  ctx.font = `700 ${baseFont}px ${fontFamily}`;
+
+  function measure(text: string): number {
+    return ctx.measureText(text).width;
+  }
+
+  function splitLongWord(word: string): string[] {
+    const pieces: string[] = [];
+    let part = "";
+    for (const character of [...word]) {
+      if (part && measure(part + character) > maxWidth) {
+        pieces.push(part);
+        part = character;
+      } else {
+        part += character;
+      }
+    }
+    if (part) pieces.push(part);
+    return pieces;
+  }
+
+  const lines: string[] = [];
+  for (const paragraph of (card.text.trim() || title).split(/\r?\n/)) {
+    let line = "";
+    for (const word of paragraph.trim().split(/\s+/).filter(Boolean)) {
+      const candidate = line ? `${line} ${word}` : word;
+      if (measure(candidate) <= maxWidth) {
+        line = candidate;
+        continue;
+      }
+      if (line) lines.push(line);
+      const parts = splitLongWord(word);
+      lines.push(...parts.slice(0, -1));
+      line = parts[parts.length - 1] ?? "";
+    }
+    if (line) lines.push(line);
+    if (!paragraph.trim()) lines.push("");
+  }
+  if (lines.length > 5) {
+    lines.length = 5;
+    lines[4] = `${lines[4]?.trimEnd() ?? ""}…`;
+  }
+  const fontSize = Math.min(baseFont, (H * 0.68) / Math.max(1, lines.length * 1.25));
+  const lineHeight = fontSize * 1.25;
+  const textColor = theme.text;
+  const outlineColor = getLyricOutlineColor(lyricStyle.color ?? textColor);
+
+  return function paintCard() {
+    ctx.save();
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.globalAlpha = 1;
+    ctx.globalCompositeOperation = "source-over";
+    if (photoBackground) {
+      ctx.drawImage(photoBackground, 0, 0);
+    } else {
+      ctx.fillStyle = theme.background;
+      ctx.fillRect(0, 0, W, H);
+    }
+    ctx.font = `700 ${fontSize}px ${fontFamily}`;
+    ctx.fillStyle = textColor;
+    ctx.shadowOffsetX = 0;
+    if (lyricStyle.readability === "theme") {
+      ctx.shadowColor = lyricStyle.color ?? textColor;
+      ctx.shadowBlur = 14 * u * sizeScale;
+      ctx.shadowOffsetY = 0;
+    } else if (lyricStyle.readability === "shadow") {
+      ctx.shadowColor = "rgba(0,0,0,0.95)";
+      ctx.shadowBlur = 9 * u * sizeScale;
+      ctx.shadowOffsetY = 2 * u * sizeScale;
+    } else {
+      ctx.shadowBlur = 0;
+      ctx.shadowOffsetY = 0;
+      ctx.strokeStyle = outlineColor;
+      ctx.lineWidth = Math.max(2 * u, 4 * u * sizeScale);
+      ctx.lineJoin = "round";
+    }
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    const firstY = H / 2 - ((lines.length - 1) * lineHeight) / 2;
+    lines.forEach((line, index) => {
+      const y = firstY + index * lineHeight;
+      if (lyricStyle.readability === "outline") ctx.strokeText(line, W / 2, y, maxWidth);
+      ctx.fillText(line, W / 2, y, maxWidth);
+    });
+    ctx.restore();
+  };
+}
+
 function createPainter(
   canvas: HTMLCanvasElement,
   lines: CodeLine[],
@@ -105,6 +221,7 @@ function createPainter(
   audio: AudioBuffer,
   backgroundImage: HTMLImageElement | null,
   lyricStyle: LyricStyle,
+  showDefaultOutroCard: boolean,
 ) {
   const theme = getTheme(themeId);
   const colors = getThemeRoleColors(theme);
@@ -130,7 +247,7 @@ function createPainter(
   const tab = `${slug(title)}.js`;
   const lastEnd = lines[lines.length - 1]?.end ?? 0;
   const cardStart = Math.max(lastEnd + 2.4, duration - 3);
-  const hasCard = cardStart < duration - 0.6;
+  const hasCard = showDefaultOutroCard && cardStart < duration - 0.6;
 
   let camX = -0.13 * W;
   let camY = -(ANCHORS[0] ?? 0.27) * H;
@@ -515,6 +632,11 @@ function sliceAudio(audio: AudioBuffer, from: number, to: number, channels: numb
   return out;
 }
 
+function silenceAudio(duration: number, channels: number, sampleRate: number): AudioBuffer | null {
+  const length = Math.round(duration * sampleRate);
+  return length > 0 ? new AudioBuffer({ length, numberOfChannels: channels, sampleRate }) : null;
+}
+
 export async function renderVideo(options: RenderOptions): Promise<Blob> {
   const { audio, width, height, bitrate, onProgress, signal } = options;
   if (typeof VideoEncoder === "undefined") {
@@ -549,16 +671,34 @@ export async function renderVideo(options: RenderOptions): Promise<Blob> {
   const canvas = document.createElement("canvas");
   canvas.width = width;
   canvas.height = height;
+  const videoCards = options.videoCards ?? DEFAULT_VIDEO_CARDS;
+  const openingFrames = videoCards.opening.enabled
+    ? Math.round(videoCards.opening.duration * FPS)
+    : 0;
+  const closingFrames = videoCards.closing.enabled
+    ? Math.round(videoCards.closing.duration * FPS)
+    : 0;
+  const openingDuration = openingFrames / FPS;
+  const closingDuration = closingFrames / FPS;
+  const themeId = options.theme ?? DEFAULT_THEME;
+  const backgroundImage = options.backgroundImage ?? null;
   const paint = createPainter(
     canvas,
     options.lines,
     options.title,
     audio.duration,
-    options.theme ?? DEFAULT_THEME,
+    themeId,
     audio,
-    options.backgroundImage ?? null,
+    backgroundImage,
     lyricStyle,
+    !videoCards.closing.enabled,
   );
+  const paintOpeningCard = videoCards.opening.enabled
+    ? createVideoCardPainter(canvas, videoCards.opening, options.title, themeId, backgroundImage, lyricStyle)
+    : null;
+  const paintClosingCard = videoCards.closing.enabled
+    ? createVideoCardPainter(canvas, videoCards.closing, options.title, themeId, backgroundImage, lyricStyle)
+    : null;
 
   const output = new Output({ format, target: new BufferTarget() });
   const videoSource = new CanvasSource(canvas, { codec: videoCodec, bitrate, keyFrameInterval: 2 });
@@ -568,16 +708,27 @@ export async function renderVideo(options: RenderOptions): Promise<Blob> {
 
   try {
     await output.start();
-    const frames = Math.max(1, Math.ceil(audio.duration * FPS));
+    const openingSilence = silenceAudio(openingDuration, channels, audio.sampleRate);
+    if (openingSilence) await audioSource.add(openingSilence);
+    const lyricFrames = Math.max(1, Math.ceil(audio.duration * FPS));
+    const frames = Math.max(1, openingFrames + lyricFrames + closingFrames);
     let audioPos = 0;
     for (let frame = 0; frame < frames; frame++) {
       if (signal?.aborted) throw new DOMException("Bekor qilindi", "AbortError");
-      if (frame % FPS === 0 && audioPos < audio.length) {
+      const lyricFrame = frame - openingFrames;
+      const isLyricFrame = lyricFrame >= 0 && lyricFrame < lyricFrames;
+      if (isLyricFrame && lyricFrame % FPS === 0 && audioPos < audio.length) {
         const to = Math.min(audio.length, audioPos + audio.sampleRate);
         await audioSource.add(sliceAudio(audio, audioPos, to, channels));
         audioPos = to;
       }
-      paint(frame / FPS, frame);
+      if (frame < openingFrames) {
+        paintOpeningCard?.();
+      } else if (isLyricFrame) {
+        paint(lyricFrame / FPS, lyricFrame);
+      } else {
+        paintClosingCard?.();
+      }
       await videoSource.add(frame / FPS, 1 / FPS);
       if (frame % 6 === 0) {
         onProgress(frame / frames);
@@ -585,6 +736,8 @@ export async function renderVideo(options: RenderOptions): Promise<Blob> {
       }
     }
     if (audioPos < audio.length) await audioSource.add(sliceAudio(audio, audioPos, audio.length, channels));
+    const closingSilence = silenceAudio(closingDuration, channels, audio.sampleRate);
+    if (closingSilence) await audioSource.add(closingSilence);
     await output.finalize();
   } catch (error) {
     await output.cancel().catch(() => undefined);
