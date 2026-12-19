@@ -5,6 +5,7 @@ import {
   Download,
   ImagePlus,
   Loader2,
+  Play,
   RefreshCw,
   Send,
   Trash2,
@@ -18,7 +19,12 @@ import {
   sendToTelegram,
   transcribeAudio,
 } from "@/lib/studio.functions";
-import { buildCodeLines, type CodeLine } from "@/lib/studio/code-lines";
+import {
+  buildCodeLines,
+  shiftCodeLineStart,
+  visibleChars,
+  type CodeLine,
+} from "@/lib/studio/code-lines";
 import { canCreateVideo, type StudioStatus } from "@/lib/studio/limits";
 import { DEFAULT_QUALITY, QUALITY_PRESETS, getQuality, type QualityId } from "@/lib/studio/quality";
 import { studioStatusQuery } from "@/lib/studio/status-query";
@@ -29,10 +35,17 @@ import { cn } from "@/lib/utils";
 type Step = "decode" | "subtitles" | "render";
 type Phase =
   | { kind: "idle" }
+  | { kind: "ready" }
   | { kind: "working"; step: Step; progress: number }
   | { kind: "done" }
   | { kind: "error"; step: Step; message: string; detail: string | null };
-type Project = { title: string; audio: AudioBuffer; lines: CodeLine[]; sourceFile: File };
+type Project = {
+  title: string;
+  audio: AudioBuffer;
+  lines: CodeLine[];
+  automaticStarts: number[];
+  sourceFile: File;
+};
 type Result = {
   url: string;
   blob: Blob;
@@ -40,6 +53,7 @@ type Result = {
   fileName: string;
   quality: QualityId;
   theme: ThemeId;
+  lineStarts: number[];
   sizeMb: string;
   sourceFile: File;
   sourceFileName: string;
@@ -77,11 +91,26 @@ function titleOf(file: File): string {
 
 function safeDownloadName(name: string): string {
   const cleaned = name
-    .replace(/[\\/\u0000-\u001f<>:"|?*]/g, "-")
+    .replace(/[\/\\<>:"|?*]/g, "-")
+    .replace(/\p{Cc}/gu, "-")
     .replace(/\s+/g, " ")
     .trim()
     .slice(0, 100);
   return cleaned || "justcup-audio";
+}
+
+function formatTime(seconds: number): string {
+  const centiseconds = Math.floor(Math.max(0, seconds) * 100);
+  const minutes = Math.floor(centiseconds / 6000);
+  const remaining = centiseconds - minutes * 6000;
+  const wholeSeconds = Math.floor(remaining / 100);
+  const fraction = remaining % 100;
+  const clock = `${String(minutes).padStart(2, "0")}:${String(wholeSeconds).padStart(2, "0")}`;
+  return `${clock}.${String(fraction).padStart(2, "0")}`;
+}
+
+function lineText(line: CodeLine): string {
+  return line.pieces.map((piece) => piece.chars.join("")).join("");
 }
 
 export function Studio({ status }: { status: StudioStatus }) {
@@ -89,15 +118,20 @@ export function Studio({ status }: { status: StudioStatus }) {
   const createUploadFn = useServerFn(createMediaUpload);
   const deleteTempMediaFn = useServerFn(deleteTempMedia);
   const transcribeFn = useServerFn(transcribeAudio);
-  const transcribe = useMutation({ mutationFn: (path: string) => transcribeFn({ data: { path } }) });
+  const transcribe = useMutation({
+    mutationFn: (path: string) => transcribeFn({ data: { path } }),
+  });
   const [quality, setQuality] = useState<QualityId>(DEFAULT_QUALITY);
   const [theme, setTheme] = useState<ThemeId>(DEFAULT_THEME);
   const [phase, setPhase] = useState<Phase>({ kind: "idle" });
   const [fileName, setFileName] = useState<string | null>(null);
+  const [lines, setLines] = useState<CodeLine[]>([]);
+  const [previewTime, setPreviewTime] = useState(0);
   const [result, setResult] = useState<Result | null>(null);
   const project = useRef<Project | null>(null);
   const resultUrl = useRef<string | null>(null);
   const sourceUrl = useRef<string | null>(null);
+  const audioRef = useRef<HTMLAudioElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const backgroundInputRef = useRef<HTMLInputElement>(null);
   const backgroundUrlRef = useRef<string | null>(null);
@@ -109,16 +143,34 @@ export function Studio({ status }: { status: StudioStatus }) {
   const [initData, setInitData] = useState<string | null>(null);
   const [bot, setBot] = useState<BotState>({ kind: "idle" });
   const sendFn = useServerFn(sendToTelegram);
-  const send = useMutation({ mutationFn: (data: { path: string; initData: string; title: string; width: number; height: number }) => sendFn({ data }) });
+  const send = useMutation({
+    mutationFn: (data: {
+      path: string;
+      initData: string;
+      title: string;
+      width: number;
+      height: number;
+    }) => sendFn({ data }),
+  });
   useEffect(() => {
     setInitData(telegramInitData());
     setReady(true);
   }, []);
 
-  async function uploadTemporaryMedia(file: File, kind: "audio" | "video", launchData?: string): Promise<string> {
+  async function uploadTemporaryMedia(
+    file: File,
+    kind: "audio" | "video",
+    launchData?: string,
+  ): Promise<string> {
     const contentType = file.type || (kind === "audio" ? "audio/wav" : "video/mp4");
     const ticket = await createUploadFn({
-      data: { kind, fileName: file.name, contentType, size: file.size, ...(launchData ? { initData: launchData } : {}) },
+      data: {
+        kind,
+        fileName: file.name,
+        contentType,
+        size: file.size,
+        ...(launchData ? { initData: launchData } : {}),
+      },
     });
     const response = await fetch(ticket.uploadUrl, {
       method: "PUT",
@@ -155,7 +207,11 @@ export function Studio({ status }: { status: StudioStatus }) {
         width: preset.width,
         height: preset.height,
       });
-      setBot(response.ok ? { kind: "sent" } : { kind: "error", message: response.error, detail: response.detail });
+      setBot(
+        response.ok
+          ? { kind: "sent" }
+          : { kind: "error", message: response.error, detail: response.detail },
+      );
     } catch {
       setBot({ kind: "error", message: "Botga yuborishda xatolik yuz berdi.", detail: null });
     }
@@ -176,6 +232,31 @@ export function Studio({ status }: { status: StudioStatus }) {
 
   const busy = phase.kind === "working";
   const allowed = canCreateVideo(status);
+  const currentProject = project.current;
+  const duration = currentProject?.audio.duration ?? 0;
+  const activeLineIndex = lines.reduce(
+    (active, line, index) => (line.start <= previewTime ? index : active),
+    0,
+  );
+  const previewLine = lines[activeLineIndex];
+  const previewText = previewLine?.pieces
+    .map((piece) => piece.chars.slice(0, visibleChars(piece, previewTime)).join(""))
+    .join("") ?? "";
+  const timingEdited =
+    currentProject?.lines.some(
+      (line, index) =>
+        Math.abs(line.start - (currentProject.automaticStarts[index] ?? line.start)) > 0.001,
+    ) ?? false;
+  const resultNeedsRender =
+    result !== null &&
+    (result.quality !== quality ||
+      result.theme !== theme ||
+      result.lineStarts.some(
+        (start, index) =>
+          Math.abs(start - (currentProject?.lines[index]?.start ?? start)) > 0.001,
+      ));
+  const previewPosition =
+    duration > 0 ? Math.min(100, Math.max(0, (previewTime / duration) * 100)) : 0;
 
   function chooseBackground(file: File) {
     setBackgroundError(null);
@@ -202,7 +283,7 @@ export function Studio({ status }: { status: StudioStatus }) {
       backgroundUrlRef.current = url;
       setBackground({ image, url, fileName: file.name });
       setBackgroundLoading(false);
-      if (project.current) void render(project.current, quality, theme, image);
+      if (project.current && result) void render(project.current, quality, theme, image);
     };
     image.onerror = () => {
       URL.revokeObjectURL(url);
@@ -217,7 +298,7 @@ export function Studio({ status }: { status: StudioStatus }) {
     backgroundUrlRef.current = null;
     setBackground(null);
     setBackgroundError(null);
-    if (project.current) void render(project.current, quality, theme, null);
+    if (project.current && result) void render(project.current, quality, theme, null);
   }
 
   async function render(
@@ -238,7 +319,8 @@ export function Studio({ status }: { status: StudioStatus }) {
         height: preset.height,
         bitrate: preset.bitrate,
         theme: targetTheme,
-        backgroundImage: targetBackground === undefined ? background?.image ?? null : targetBackground,
+        backgroundImage:
+          targetBackground === undefined ? (background?.image ?? null) : targetBackground,
         onProgress: (progress) => setPhase({ kind: "working", step: "render", progress }),
       });
       if (resultUrl.current) URL.revokeObjectURL(resultUrl.current);
@@ -253,6 +335,7 @@ export function Studio({ status }: { status: StudioStatus }) {
       setResult({
         url,
         ...next,
+        lineStarts: current.lines.map((line) => line.start),
         fileName: `${current.title.replace(/[^\p{L}\p{N}]+/gu, "-")}-${target}-${targetTheme}.mp4`,
         sizeMb: (blob.size / 1048576).toFixed(1),
         sourceFile: current.sourceFile,
@@ -262,6 +345,28 @@ export function Studio({ status }: { status: StudioStatus }) {
     } catch (error) {
       fail("render", error);
     }
+  }
+
+  function updateLineStart(index: number, requestedStart: number) {
+    const current = project.current;
+    const line = current?.lines[index];
+    if (!current || !line || !Number.isFinite(requestedStart)) return;
+
+    const minimum = current.lines[index - 1]?.start ?? 0;
+    const maximum = current.lines[index + 1]?.start ?? current.audio.duration;
+    const start = Math.min(maximum, Math.max(minimum, requestedStart));
+    const nextLines = current.lines.map((item, lineIndex) =>
+      lineIndex === index ? shiftCodeLineStart(item, start) : item,
+    );
+    current.lines = nextLines;
+    setLines(nextLines);
+  }
+
+  function seekPreview(time: number) {
+    const duration = project.current?.audio.duration ?? 0;
+    const nextTime = Math.min(duration, Math.max(0, time));
+    if (audioRef.current) audioRef.current.currentTime = nextTime;
+    setPreviewTime(nextTime);
   }
 
   function fail(step: Step, error: unknown) {
@@ -278,6 +383,8 @@ export function Studio({ status }: { status: StudioStatus }) {
   async function start(file: File) {
     setFileName(file.name);
     setResult(null);
+    setLines([]);
+    setPreviewTime(0);
     if (resultUrl.current) URL.revokeObjectURL(resultUrl.current);
     if (sourceUrl.current) URL.revokeObjectURL(sourceUrl.current);
     resultUrl.current = null;
@@ -300,9 +407,19 @@ export function Studio({ status }: { status: StudioStatus }) {
 
       const lines = buildCodeLines(response.words);
       if (lines.length === 0) throw new StudioError("Qo‘shiqda so‘z topilmadi.", "Subtitr bo‘sh");
-      const current = { title: titleOf(file), audio, lines, sourceFile: file };
+      const current: Project = {
+        title: titleOf(file),
+        audio,
+        lines,
+        automaticStarts: lines.map((line) => line.start),
+        sourceFile: file,
+      };
       project.current = current;
-      await render(current, quality);
+      if (sourceUrl.current) URL.revokeObjectURL(sourceUrl.current);
+      sourceUrl.current = URL.createObjectURL(file);
+      setLines(lines);
+      setPreviewTime(0);
+      setPhase({ kind: "ready" });
     } catch (error) {
       fail(step, error);
     }
@@ -488,6 +605,160 @@ export function Studio({ status }: { status: StudioStatus }) {
         </fieldset>
       </section>
 
+      {lines.length > 0 && currentProject && (
+        <section className="glass rounded-3xl p-5">
+          <div className="flex items-start justify-between gap-3">
+            <div>
+              <h2 className="text-base font-semibold">Matn vaqtlarini sozlash</h2>
+              <p className="mt-1 text-xs text-muted-foreground">
+                Avtomatik aniqlangan vaqtlar boshlang‘ich holatda. Har bir satrni audio bilan tekshirib suring.
+              </p>
+            </div>
+            <span className="shrink-0 rounded-full border border-border px-2.5 py-1 text-[10px] text-muted-foreground">
+              {timingEdited ? "Tahrirlangan" : "Avtomatik"}
+            </span>
+          </div>
+
+          <audio
+            ref={audioRef}
+            src={sourceUrl.current ?? undefined}
+            controls
+            preload="metadata"
+            aria-label="Qo‘shiqni tinglash"
+            className="mt-4 w-full"
+            onTimeUpdate={(event) => setPreviewTime(event.currentTarget.currentTime)}
+            onSeeked={(event) => setPreviewTime(event.currentTarget.currentTime)}
+          />
+          <div className="mt-3 flex items-center justify-between font-mono text-[11px] text-muted-foreground">
+            <span>{formatTime(previewTime)}</span>
+            <span>{formatTime(duration)}</span>
+          </div>
+          <div className="relative mt-2 h-3 rounded-full bg-muted" aria-hidden="true">
+            <span
+              className="absolute inset-y-0 left-0 rounded-full bg-primary/25"
+              style={{ width: `${previewPosition}%` }}
+            />
+            {lines.map((line, index) => (
+              <span
+                key={index}
+                className="absolute inset-y-0 w-px bg-foreground/45"
+                style={{ left: `${duration > 0 ? (line.start / duration) * 100 : 0}%` }}
+              />
+            ))}
+            <span
+              className="absolute -top-1 h-5 w-0.5 rounded-full bg-primary shadow-[0_0_8px_var(--glow)]"
+              style={{ left: `${previewPosition}%` }}
+            />
+          </div>
+          <input
+            type="range"
+            min={0}
+            max={duration}
+            step={0.01}
+            value={Math.min(previewTime, duration)}
+            disabled={busy}
+            aria-label="Audio vaqt jadvali"
+            onChange={(event) => seekPreview(Number(event.currentTarget.value))}
+            className="mt-1 w-full accent-primary"
+          />
+
+          <div className="glass-soft mt-3 rounded-2xl p-3">
+            <p className="text-[10px] font-medium text-muted-foreground">
+              Sinxron ko‘rinish · satr {activeLineIndex + 1}
+            </p>
+            <p className="mt-1 min-h-5 overflow-hidden font-mono text-xs text-foreground" aria-live="off">
+              {previewText || "…"}
+            </p>
+          </div>
+
+          <div className="mt-4 max-h-[28rem] space-y-2 overflow-y-auto pr-1">
+            {lines.map((line, index) => {
+              const minimum = lines[index - 1]?.start ?? 0;
+              const maximum = lines[index + 1]?.start ?? duration;
+              const active = index === activeLineIndex;
+              return (
+                <article
+                  key={index}
+                  className={cn(
+                    "glass-soft rounded-2xl p-3 transition-colors",
+                    active && "border-primary/50 bg-primary/5",
+                  )}
+                >
+                  <div className="grid grid-cols-[minmax(0,1fr)_6.25rem_2.5rem] items-center gap-2">
+                    <div className="min-w-0">
+                      <p className="text-[10px] text-muted-foreground">Satr {index + 1}</p>
+                      <p className="truncate font-mono text-xs" title={lineText(line)}>{lineText(line)}</p>
+                    </div>
+                    <label className="min-w-0">
+                      <span className="block text-[9px] text-muted-foreground">Boshlanish (s)</span>
+                      <input
+                        type="number"
+                        min={minimum}
+                        max={maximum}
+                        step={0.01}
+                        value={line.start.toFixed(2)}
+                        disabled={busy}
+                        aria-label={`Satr ${index + 1} boshlanish vaqti, soniya`}
+                        onChange={(event) => {
+                          const value = event.currentTarget.valueAsNumber;
+                          if (Number.isFinite(value)) updateLineStart(index, value);
+                        }}
+                        className="mt-1 w-full rounded-lg border border-border bg-background/70 px-2 py-1.5 font-mono text-xs text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                      />
+                    </label>
+                    <button
+                      type="button"
+                      disabled={busy}
+                      aria-label={`Satr ${index + 1} dan tinglash`}
+                      onClick={() => {
+                        const audio = audioRef.current;
+                        if (!audio) return;
+                        seekPreview(line.start);
+                        void audio.play().catch(() => undefined);
+                      }}
+                      className="glass-soft grid size-10 place-items-center rounded-xl text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-40"
+                    >
+                      <Play className="size-4" aria-hidden="true" />
+                    </button>
+                  </div>
+                  <input
+                    type="range"
+                    min={0}
+                    max={duration}
+                    step={0.01}
+                    value={Math.min(line.start, duration)}
+                    disabled={busy}
+                    aria-label={`Satr ${index + 1} vaqt jadvalidagi boshlanishi`}
+                    onChange={(event) => updateLineStart(index, Number(event.currentTarget.value))}
+                    className="mt-3 w-full accent-primary"
+                  />
+                  <p className="mt-1 text-right font-mono text-[9px] text-muted-foreground">
+                    {formatTime(minimum)} – {formatTime(maximum)}
+                  </p>
+                </article>
+              );
+            })}
+          </div>
+
+          {(!result || resultNeedsRender) && phase.kind !== "error" && (
+            <div className="mt-4">
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => currentProject && void render(currentProject, quality, theme)}
+                className="btn-neon flex w-full items-center justify-center gap-2 rounded-2xl px-4 py-3.5 text-sm font-semibold disabled:cursor-not-allowed disabled:opacity-60"
+              >
+                <RefreshCw className="size-4" aria-hidden="true" />
+                {result ? "O‘zgarishlarni qo‘llab qayta yaratish" : "Video yaratish"}
+              </button>
+              <p className="mt-2 text-center text-[11px] text-muted-foreground">
+                Tahrirlangan satr boshlanishlari eksportdagi animatsiya sinxronligini belgilaydi.
+              </p>
+            </div>
+          )}
+        </section>
+      )}
+
       {stepIndex >= 0 && (
         <section className="glass rounded-3xl p-5" aria-live="polite">
           <ol className="flex flex-col gap-3">
@@ -575,16 +846,6 @@ export function Studio({ status }: { status: StudioStatus }) {
               <p className="mt-1 font-mono text-xs text-muted-foreground">
                 {getQuality(result.quality).width}×{getQuality(result.quality).height} · {result.sizeMb} MB
               </p>
-              {(result.quality !== quality || result.theme !== theme) && project.current && (
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={() => project.current && void render(project.current, quality, theme)}
-                  className="glass-soft mt-3 inline-flex items-center gap-2 rounded-xl px-3 py-2 text-xs font-medium disabled:opacity-60"
-                >
-                  <RefreshCw className="size-3.5" aria-hidden="true" /> {getQuality(quality).label} · {VIDEO_THEMES.find((item) => item.id === theme)?.name} da qayta yasash
-                </button>
-              )}
             </div>
           </div>
           <a

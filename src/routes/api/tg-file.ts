@@ -19,7 +19,7 @@ export const Route = createFileRoute("/api/tg-file")({
               .string()
               .min(1)
               .max(300)
-              .refine((value) => !/[\u0000-\u001f\u007f]/u.test(value), "Invalid Telegram file id"),
+              .refine((value) => !/\p{Cc}/u.test(value), "Invalid Telegram file id"),
           })
           .safeParse({
             initData: auth.startsWith("tma ") ? auth.slice(4) : "",

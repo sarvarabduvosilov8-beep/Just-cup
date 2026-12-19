@@ -106,6 +106,17 @@ export function buildCodeLines(words: Word[]): CodeLine[] {
   return groupWords(sorted).map((line, i) => toCodeLine(line, i));
 }
 
+export function shiftCodeLineStart(line: CodeLine, start: number): CodeLine {
+  const nextStart = Math.max(0, start);
+  const offset = nextStart - line.start;
+  return {
+    ...line,
+    start: nextStart,
+    end: line.end + offset,
+    pieces: line.pieces.map((piece) => ({ ...piece, at: piece.at + offset })),
+  };
+}
+
 export function visibleChars(piece: Piece, t: number): number {
   if (t < piece.at) return 0;
   if (piece.dur <= 0) return piece.chars.length;

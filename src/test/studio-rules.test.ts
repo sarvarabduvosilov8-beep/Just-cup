@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { buildCodeLines } from "@/lib/studio/code-lines";
+import { buildCodeLines, shiftCodeLineStart } from "@/lib/studio/code-lines";
 import { DAILY_LIMIT, canCreateVideo } from "@/lib/studio/limits";
 import { QUALITY_PRESETS } from "@/lib/studio/quality";
 
@@ -38,6 +38,22 @@ describe("lyrics as code", () => {
       return lines.map((l) => l.pieces.map((p) => p.chars.join("")).join(""));
     };
     expect(text(["how", "can", "we", "go", "back", "to"])).toEqual(["// hey.", "how.canWe.goBack(to);"]);
+  });
+
+  it("shifts a lyric line and all its typing times by the same offset", () => {
+    const [line] = buildCodeLines([
+      { text: "sing", start: 2, end: 2.3 },
+      { text: "now", start: 2.3, end: 2.6 },
+    ]);
+    expect(line).toBeDefined();
+    if (!line) return;
+
+    const shifted = shiftCodeLineStart(line, 5.5);
+    expect(shifted.start).toBe(5.5);
+    expect(shifted.end).toBeCloseTo(line.end + 3.5);
+    expect(shifted.pieces.map((piece) => piece.at)).toEqual(line.pieces.map((piece) => piece.at + 3.5));
+    expect(shifted.pieces.map((piece) => piece.dur)).toEqual(line.pieces.map((piece) => piece.dur));
+    expect(shiftCodeLineStart(line, -2).start).toBe(0);
   });
 });
 
