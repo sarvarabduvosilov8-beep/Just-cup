@@ -9,6 +9,10 @@ import {
   getFirstEncodableVideoCodec,
 } from "mediabunny";
 import { StudioError } from "./audio";
+import {
+  applySongFadeToSamples,
+  DEFAULT_AUDIO_FADE_DURATION,
+} from "./audio-fades";
 import { visibleChars, type CodeLine } from "./code-lines";
 import {
   DEFAULT_LYRIC_STYLE,
@@ -19,9 +23,12 @@ import {
   type LyricStyle,
 } from "./lyric-style";
 import {
+  DEFAULT_VIDEO_CARD_TRANSITION,
   DEFAULT_VIDEO_CARDS,
+  getVideoSequenceFadeOpacity,
   type VideoCard,
   type VideoCards,
+  type VideoCardTransition,
 } from "./video-cards";
 import { DEFAULT_THEME, getTheme, type ThemeId } from "./themes";
 
@@ -38,6 +45,9 @@ export type RenderOptions = {
   backgroundImage?: HTMLImageElement | null;
   lyricStyle?: LyricStyle;
   videoCards?: VideoCards;
+  videoTransition?: VideoCardTransition;
+  audioFadeInDuration?: number;
+  audioFadeOutDuration?: number;
 };
 
 const FPS = 30;
@@ -624,10 +634,32 @@ function createPainter(
   };
 }
 
-function sliceAudio(audio: AudioBuffer, from: number, to: number, channels: number): AudioBuffer {
-  const out = new AudioBuffer({ length: to - from, numberOfChannels: channels, sampleRate: audio.sampleRate });
+function sliceAudio(
+  audio: AudioBuffer,
+  from: number,
+  to: number,
+  channels: number,
+  fadeInDuration: number,
+  fadeOutDuration: number,
+): AudioBuffer {
+  const out = new AudioBuffer({
+    length: to - from,
+    numberOfChannels: channels,
+    sampleRate: audio.sampleRate,
+  });
   for (let c = 0; c < channels; c++) {
-    out.copyToChannel(audio.getChannelData(Math.min(c, audio.numberOfChannels - 1)).subarray(from, to), c);
+    out.copyToChannel(
+      audio.getChannelData(Math.min(c, audio.numberOfChannels - 1)).subarray(from, to),
+      c,
+    );
+    applySongFadeToSamples(
+      out.getChannelData(c),
+      from,
+      audio.sampleRate,
+      audio.duration,
+      fadeInDuration,
+      fadeOutDuration,
+    );
   }
   return out;
 }
@@ -653,6 +685,8 @@ export async function renderVideo(options: RenderOptions): Promise<Blob> {
 
   const format = new Mp4OutputFormat({ fastStart: "in-memory" });
   const channels = Math.min(2, audio.numberOfChannels);
+  const audioFadeInDuration = options.audioFadeInDuration ?? DEFAULT_AUDIO_FADE_DURATION;
+  const audioFadeOutDuration = options.audioFadeOutDuration ?? DEFAULT_AUDIO_FADE_DURATION;
   const videoCodec = await getFirstEncodableVideoCodec(format.getSupportedVideoCodecs(), { width, height, bitrate });
   if (!videoCodec) {
     throw new StudioError(
@@ -672,6 +706,7 @@ export async function renderVideo(options: RenderOptions): Promise<Blob> {
   canvas.width = width;
   canvas.height = height;
   const videoCards = options.videoCards ?? DEFAULT_VIDEO_CARDS;
+  const videoTransition = options.videoTransition ?? DEFAULT_VIDEO_CARD_TRANSITION;
   const openingFrames = videoCards.opening.enabled
     ? Math.round(videoCards.opening.duration * FPS)
     : 0;
@@ -699,6 +734,8 @@ export async function renderVideo(options: RenderOptions): Promise<Blob> {
   const paintClosingCard = videoCards.closing.enabled
     ? createVideoCardPainter(canvas, videoCards.closing, options.title, themeId, backgroundImage, lyricStyle)
     : null;
+  const frameContext = canvas.getContext("2d");
+  if (!frameContext) throw new StudioError("Brauzer video chizishni qo‘llab-quvvatlamadi.", "canvas 2d context yo‘q");
 
   const output = new Output({ format, target: new BufferTarget() });
   const videoSource = new CanvasSource(canvas, { codec: videoCodec, bitrate, keyFrameInterval: 2 });
@@ -719,7 +756,16 @@ export async function renderVideo(options: RenderOptions): Promise<Blob> {
       const isLyricFrame = lyricFrame >= 0 && lyricFrame < lyricFrames;
       if (isLyricFrame && lyricFrame % FPS === 0 && audioPos < audio.length) {
         const to = Math.min(audio.length, audioPos + audio.sampleRate);
-        await audioSource.add(sliceAudio(audio, audioPos, to, channels));
+        await audioSource.add(
+          sliceAudio(
+            audio,
+            audioPos,
+            to,
+            channels,
+            audioFadeInDuration,
+            audioFadeOutDuration,
+          ),
+        );
         audioPos = to;
       }
       if (frame < openingFrames) {
@@ -729,13 +775,37 @@ export async function renderVideo(options: RenderOptions): Promise<Blob> {
       } else {
         paintClosingCard?.();
       }
+      const fadeOpacity = getVideoSequenceFadeOpacity(
+        frame / FPS,
+        audio.duration,
+        videoCards,
+        videoTransition,
+      );
+      if (fadeOpacity > 0) {
+        frameContext.setTransform(1, 0, 0, 1, 0, 0);
+        frameContext.globalAlpha = 1;
+        frameContext.globalCompositeOperation = "source-over";
+        frameContext.fillStyle = `rgba(0, 0, 0, ${fadeOpacity})`;
+        frameContext.fillRect(0, 0, width, height);
+      }
       await videoSource.add(frame / FPS, 1 / FPS);
       if (frame % 6 === 0) {
         onProgress(frame / frames);
         await new Promise((resolve) => setTimeout(resolve, 0));
       }
     }
-    if (audioPos < audio.length) await audioSource.add(sliceAudio(audio, audioPos, audio.length, channels));
+    if (audioPos < audio.length) {
+      await audioSource.add(
+        sliceAudio(
+          audio,
+          audioPos,
+          audio.length,
+          channels,
+          audioFadeInDuration,
+          audioFadeOutDuration,
+        ),
+      );
+    }
     const closingSilence = silenceAudio(closingDuration, channels, audio.sampleRate);
     if (closingSilence) await audioSource.add(closingSilence);
     await output.finalize();

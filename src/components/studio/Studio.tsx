@@ -14,7 +14,7 @@ import {
   TriangleAlert,
   UploadCloud,
 } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   createMediaUpload,
   deleteTempMedia,
@@ -28,6 +28,11 @@ import {
   type CodeLine,
 } from "@/lib/studio/code-lines";
 import { canCreateVideo, type StudioStatus } from "@/lib/studio/limits";
+import {
+  AUDIO_FADE_DURATION_MAX,
+  DEFAULT_AUDIO_FADE_DURATION,
+  getSongFadeGain,
+} from "@/lib/studio/audio-fades";
 import {
   DEFAULT_EXPORT_LAYOUT,
   EXPORT_LAYOUTS,
@@ -54,15 +59,23 @@ import {
 import {
   areVideoCardsEqual,
   copyVideoCards,
+  DEFAULT_VIDEO_CARD_TRANSITION,
   DEFAULT_VIDEO_CARDS,
   getVideoSequenceDuration,
+  getVideoSequenceFadeOpacity,
   getVideoSequencePosition,
   VIDEO_CARD_DURATION_MAX,
   VIDEO_CARD_DURATION_MIN,
   type VideoCardBackground,
   type VideoCardId,
   type VideoCards,
+  type VideoCardTransition,
 } from "@/lib/studio/video-cards";
+import {
+  readVideoCardPresets,
+  writeVideoCardPresets,
+  type VideoCardPreset,
+} from "@/lib/studio/video-card-presets";
 import { DEFAULT_THEME, getTheme, VIDEO_THEMES, type ThemeId } from "@/lib/studio/themes";
 import { cn } from "@/lib/utils";
 
@@ -90,6 +103,9 @@ type Result = {
   layout: ExportLayoutId;
   lyricStyle: LyricStyle;
   videoCards: VideoCards;
+  videoTransition: VideoCardTransition;
+  audioFadeInDuration: number;
+  audioFadeOutDuration: number;
   lineStarts: number[];
   sizeMb: string;
   sourceFile: File;
@@ -165,9 +181,18 @@ export function Studio({ status }: { status: StudioStatus }) {
   });
   const [quality, setQuality] = useState<QualityId>(DEFAULT_QUALITY);
   const [layout, setLayout] = useState<ExportLayoutId>(DEFAULT_EXPORT_LAYOUT);
+  const [audioFadeInDuration, setAudioFadeInDuration] = useState(DEFAULT_AUDIO_FADE_DURATION);
+  const [audioFadeOutDuration, setAudioFadeOutDuration] = useState(DEFAULT_AUDIO_FADE_DURATION);
   const [theme, setTheme] = useState<ThemeId>(DEFAULT_THEME);
   const [lyricStyle, setLyricStyle] = useState<LyricStyle>(DEFAULT_LYRIC_STYLE);
   const [videoCards, setVideoCards] = useState<VideoCards>(DEFAULT_VIDEO_CARDS);
+  const [videoTransition, setVideoTransition] = useState<VideoCardTransition>(
+    DEFAULT_VIDEO_CARD_TRANSITION,
+  );
+  const [videoCardPresets, setVideoCardPresets] = useState<VideoCardPreset[]>([]);
+  const [videoCardPresetName, setVideoCardPresetName] = useState("");
+  const [selectedVideoCardPresetId, setSelectedVideoCardPresetId] = useState("");
+  const [videoCardPresetMessage, setVideoCardPresetMessage] = useState<string | null>(null);
   const [sequencePreviewTime, setSequencePreviewTime] = useState(0);
   const [sequencePreviewPlaying, setSequencePreviewPlaying] = useState(false);
   const [phase, setPhase] = useState<Phase>({ kind: "idle" });
@@ -179,6 +204,9 @@ export function Studio({ status }: { status: StudioStatus }) {
   const resultUrl = useRef<string | null>(null);
   const sourceUrl = useRef<string | null>(null);
   const audioRef = useRef<HTMLAudioElement>(null);
+  const audioPreviewContextRef = useRef<AudioContext | null>(null);
+  const audioPreviewSourceRef = useRef<MediaElementAudioSourceNode | null>(null);
+  const audioPreviewGainRef = useRef<GainNode | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const backgroundInputRef = useRef<HTMLInputElement>(null);
   const backgroundUrlRef = useRef<string | null>(null);
@@ -203,6 +231,14 @@ export function Studio({ status }: { status: StudioStatus }) {
   useEffect(() => {
     setInitData(telegramInitData());
     setReady(true);
+  }, []);
+
+  useEffect(() => {
+    try {
+      setVideoCardPresets(readVideoCardPresets(window.localStorage));
+    } catch {
+      setVideoCardPresetMessage("Saqlangan presetlarni brauzer xotirasidan o‘qib bo‘lmadi.");
+    }
   }, []);
 
   async function uploadTemporaryMedia(
@@ -274,6 +310,9 @@ export function Studio({ status }: { status: StudioStatus }) {
       if (resultUrl.current) URL.revokeObjectURL(resultUrl.current);
       if (sourceUrl.current) URL.revokeObjectURL(sourceUrl.current);
       if (backgroundUrlRef.current) URL.revokeObjectURL(backgroundUrlRef.current);
+      if (audioPreviewContextRef.current) {
+        void audioPreviewContextRef.current.close().catch(() => undefined);
+      }
     },
     [],
   );
@@ -306,6 +345,10 @@ export function Studio({ status }: { status: StudioStatus }) {
       result.layout !== layout ||
       !areLyricStylesEqual(result.lyricStyle, lyricStyle) ||
       !areVideoCardsEqual(result.videoCards, videoCards) ||
+      ((videoCards.opening.enabled || videoCards.closing.enabled) &&
+        result.videoTransition !== videoTransition) ||
+      result.audioFadeInDuration !== audioFadeInDuration ||
+      result.audioFadeOutDuration !== audioFadeOutDuration ||
       result.lineStarts.some(
         (start, index) =>
           Math.abs(start - (currentProject?.lines[index]?.start ?? start)) > 0.001,
@@ -335,6 +378,12 @@ export function Studio({ status }: { status: StudioStatus }) {
     : null;
   const sequenceDuration = getVideoSequenceDuration(duration, videoCards);
   const sequencePosition = getVideoSequencePosition(sequencePreviewTime, duration, videoCards);
+  const sequenceFadeOpacity = getVideoSequenceFadeOpacity(
+    sequencePreviewTime,
+    duration,
+    videoCards,
+    videoTransition,
+  );
   const sequenceCard = sequencePosition.kind === "lyrics" ? null : sequencePosition.card;
   const sequenceBackground =
     sequencePosition.kind === "lyrics" || sequenceCard?.background === "photo" ? background : null;
@@ -345,6 +394,83 @@ export function Studio({ status }: { status: StudioStatus }) {
       : sequencePosition.kind === "closing"
         ? "Yakun kartasi"
         : "Qo‘shiq matni";
+
+  const connectAudioPreviewGraph = useCallback((audio: HTMLAudioElement) => {
+    const existingContext = audioPreviewContextRef.current;
+    if (audioPreviewGainRef.current && existingContext) {
+      if (existingContext.state === "suspended") {
+        void existingContext.resume().catch(() => undefined);
+      }
+      return;
+    }
+    if (typeof AudioContext === "undefined") return;
+
+    try {
+      const context = new AudioContext();
+      const source = context.createMediaElementSource(audio);
+      const gain = context.createGain();
+      source.connect(gain);
+      gain.connect(context.destination);
+      audioPreviewContextRef.current = context;
+      audioPreviewSourceRef.current = source;
+      audioPreviewGainRef.current = gain;
+      void context.resume().catch(() => undefined);
+    } catch {
+      // The audio element remains playable with its native volume as a fallback.
+    }
+  }, []);
+
+  const updateAudioPreviewGain = useCallback(
+    (audio: HTMLAudioElement, time: number) => {
+      const gain = getSongFadeGain(time, duration, audioFadeInDuration, audioFadeOutDuration);
+      const context = audioPreviewContextRef.current;
+      const gainNode = audioPreviewGainRef.current;
+      if (context && gainNode) {
+        gainNode.gain.setValueAtTime(gain, context.currentTime);
+      } else if (!audio.paused) {
+        audio.volume = gain;
+      }
+    },
+    [duration, audioFadeInDuration, audioFadeOutDuration],
+  );
+
+  useEffect(() => {
+    const audio = audioRef.current;
+    if (!audio) return;
+    let animationFrame = 0;
+    const applyGain = () => updateAudioPreviewGain(audio, audio.currentTime);
+    const tick = () => {
+      applyGain();
+      if (!audio.paused && !audio.ended) animationFrame = requestAnimationFrame(tick);
+    };
+    const onPlay = () => {
+      connectAudioPreviewGraph(audio);
+      applyGain();
+      if (animationFrame) cancelAnimationFrame(animationFrame);
+      animationFrame = requestAnimationFrame(tick);
+    };
+    const onPause = () => {
+      if (animationFrame) cancelAnimationFrame(animationFrame);
+      animationFrame = 0;
+      applyGain();
+    };
+    const onSeek = () => applyGain();
+    audio.addEventListener("play", onPlay);
+    audio.addEventListener("pause", onPause);
+    audio.addEventListener("timeupdate", onSeek);
+    audio.addEventListener("seeking", onSeek);
+    audio.addEventListener("seeked", onSeek);
+    if (!audio.paused && !audio.ended) onPlay();
+    else applyGain();
+    return () => {
+      audio.removeEventListener("play", onPlay);
+      audio.removeEventListener("pause", onPause);
+      audio.removeEventListener("timeupdate", onSeek);
+      audio.removeEventListener("seeking", onSeek);
+      audio.removeEventListener("seeked", onSeek);
+      if (animationFrame) cancelAnimationFrame(animationFrame);
+    };
+  }, [connectAudioPreviewGraph, updateAudioPreviewGain]);
 
   useEffect(() => {
     sequencePreviewTimeRef.current = sequencePreviewTime;
@@ -423,6 +549,9 @@ export function Studio({ status }: { status: StudioStatus }) {
     targetLayout: ExportLayoutId = layout,
     targetLyricStyle: LyricStyle = lyricStyle,
     targetVideoCards: VideoCards = videoCards,
+    targetVideoTransition: VideoCardTransition = videoTransition,
+    targetAudioFadeInDuration: number = audioFadeInDuration,
+    targetAudioFadeOutDuration: number = audioFadeOutDuration,
   ) {
     setPhase({ kind: "working", step: "render", progress: 0 });
     try {
@@ -439,6 +568,9 @@ export function Studio({ status }: { status: StudioStatus }) {
         theme: targetTheme,
         lyricStyle: targetLyricStyle,
         videoCards: targetVideoCards,
+        videoTransition: targetVideoTransition,
+        audioFadeInDuration: targetAudioFadeInDuration,
+        audioFadeOutDuration: targetAudioFadeOutDuration,
         backgroundImage:
           targetBackground === undefined ? (background?.image ?? null) : targetBackground,
         onProgress: (progress) => setPhase({ kind: "working", step: "render", progress }),
@@ -456,6 +588,9 @@ export function Studio({ status }: { status: StudioStatus }) {
         layout: targetLayout,
         lyricStyle: { ...targetLyricStyle },
         videoCards: copyVideoCards(targetVideoCards),
+        videoTransition: targetVideoTransition,
+        audioFadeInDuration: targetAudioFadeInDuration,
+        audioFadeOutDuration: targetAudioFadeOutDuration,
       };
       // inside the Telegram bot the finished video is also delivered to the chat automatically
       if (initData) void sendToBot(next, initData);
@@ -480,6 +615,39 @@ export function Studio({ status }: { status: StudioStatus }) {
     setSequencePreviewPlaying(false);
     setSequencePreviewTime(0);
     setVideoCards((current) => ({ ...current, [id]: { ...current[id], ...patch } }));
+  }
+
+  function saveVideoCardPreset() {
+    const name = videoCardPresetName.trim();
+    if (!name) return;
+    const id =
+      globalThis.crypto?.randomUUID?.() ??
+      `preset-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    const preset: VideoCardPreset = {
+      id,
+      name,
+      cards: copyVideoCards(videoCards),
+    };
+    const nextPresets = [...videoCardPresets, preset];
+    try {
+      writeVideoCardPresets(window.localStorage, nextPresets);
+      setVideoCardPresets(nextPresets);
+      setSelectedVideoCardPresetId(preset.id);
+      setVideoCardPresetName("");
+      setVideoCardPresetMessage(`“${name}” saqlandi.`);
+    } catch {
+      setVideoCardPresetMessage("Presetni brauzer xotirasiga saqlab bo‘lmadi.");
+    }
+  }
+
+  function applyVideoCardPreset() {
+    const preset = videoCardPresets.find(({ id }) => id === selectedVideoCardPresetId);
+    if (!preset) return;
+    setSequencePreviewPlaying(false);
+    sequencePreviewTimeRef.current = 0;
+    setSequencePreviewTime(0);
+    setVideoCards(copyVideoCards(preset.cards));
+    setVideoCardPresetMessage(`“${preset.name}” qo‘llandi.`);
   }
 
   function seekSequencePreview(time: number) {
@@ -1084,6 +1252,90 @@ export function Studio({ status }: { status: StudioStatus }) {
               );
             })}
           </div>
+          <div className="mt-4">
+            <label
+              htmlFor="video-card-transition"
+              className="block text-xs text-muted-foreground"
+            >
+              O‘tish uslubi
+            </label>
+            <select
+              id="video-card-transition"
+              value={videoTransition}
+              onChange={(event) =>
+                setVideoTransition(event.currentTarget.value as VideoCardTransition)
+              }
+              className="mt-2 w-full rounded-xl border border-border bg-background/70 px-3 py-2 text-sm text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            >
+              <option value="cut">Keskin almashish</option>
+              <option value="fade">Fade</option>
+            </select>
+          </div>
+          <div className="mt-4 border-t border-border pt-4">
+            <label
+              htmlFor="video-card-preset-name"
+              className="block text-xs text-muted-foreground"
+            >
+              Saqlash uchun preset nomi
+            </label>
+            <div className="mt-2 flex gap-2">
+              <input
+                id="video-card-preset-name"
+                type="text"
+                maxLength={40}
+                value={videoCardPresetName}
+                onChange={(event) => {
+                  setVideoCardPresetName(event.currentTarget.value);
+                  setVideoCardPresetMessage(null);
+                }}
+                placeholder="Masalan, Bayramona"
+                className="min-w-0 flex-1 rounded-xl border border-border bg-background/70 px-3 py-2 text-sm text-foreground outline-none placeholder:text-muted-foreground focus-visible:ring-2 focus-visible:ring-ring"
+              />
+              <button
+                type="button"
+                disabled={!videoCardPresetName.trim()}
+                onClick={saveVideoCardPreset}
+                className="btn-neon shrink-0 rounded-xl px-3 py-2 text-xs font-medium disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                Presetni saqlash
+              </button>
+            </div>
+            <label
+              htmlFor="video-card-preset-select"
+              className="mt-3 block text-xs text-muted-foreground"
+            >
+              Saqlangan presetlar
+            </label>
+            <div className="mt-2 grid grid-cols-[minmax(0,1fr)_auto] gap-2">
+              <select
+                id="video-card-preset-select"
+                value={selectedVideoCardPresetId}
+                onChange={(event) => {
+                  setSelectedVideoCardPresetId(event.currentTarget.value);
+                  setVideoCardPresetMessage(null);
+                }}
+                className="min-w-0 rounded-xl border border-border bg-background/70 px-2 py-2 text-xs text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              >
+                <option value="">Preset tanlang</option>
+                {videoCardPresets.map((preset) => (
+                  <option key={preset.id} value={preset.id}>{preset.name}</option>
+                ))}
+              </select>
+              <button
+                type="button"
+                disabled={!selectedVideoCardPresetId}
+                onClick={applyVideoCardPreset}
+                className="glass-soft rounded-xl px-3 py-2 text-xs font-medium text-foreground transition hover:bg-accent disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                Qo‘llash
+              </button>
+            </div>
+            {videoCardPresetMessage && (
+              <p className="mt-2 text-xs text-muted-foreground" role="status" aria-live="polite">
+                {videoCardPresetMessage}
+              </p>
+            )}
+          </div>
         </fieldset>
 
         {hasVideoCards && (
@@ -1092,7 +1344,8 @@ export function Studio({ status }: { status: StudioStatus }) {
               <div className="min-w-0">
                 <p className="text-sm font-semibold">Ketma-ket ko‘rinish</p>
                 <p className="mt-0.5 truncate text-xs text-muted-foreground">
-                  {sequenceLabel} · {formatTime(sequencePosition.time)}
+                  {sequenceLabel} · {videoTransition === "fade" ? "Fade" : "Keskin"} ·{" "}
+                  {formatTime(sequencePosition.time)}
                 </p>
               </div>
               <button
@@ -1154,6 +1407,13 @@ export function Studio({ status }: { status: StudioStatus }) {
                 >
                   {sequencePosition.card.text.trim() || currentProject?.title || "Qo‘shiq nomi"}
                 </p>
+              )}
+              {sequenceFadeOpacity > 0 && (
+                <span
+                  aria-hidden="true"
+                  className="pointer-events-none absolute inset-0 z-20 bg-black"
+                  style={{ opacity: sequenceFadeOpacity }}
+                />
               )}
             </div>
             <div className="mt-3 flex items-center justify-between font-mono text-[10px] text-muted-foreground">
@@ -1231,6 +1491,55 @@ export function Studio({ status }: { status: StudioStatus }) {
             onChange={(event) => seekPreview(Number(event.currentTarget.value))}
             className="mt-1 w-full accent-primary"
           />
+
+          <fieldset className="glass-soft mt-4 rounded-2xl p-3" disabled={busy}>
+            <legend className="px-1 text-sm font-semibold">
+              Qo‘shiq tovushining boshlanishi va yakuni
+            </legend>
+            <div className="mt-2 grid grid-cols-2 gap-3">
+              <label htmlFor="song-fade-in" className="min-w-0">
+                <span className="mb-1 flex items-center justify-between gap-2 text-xs text-muted-foreground">
+                  <span>Yumshoq boshlanish</span>
+                  <span className="shrink-0 font-mono text-foreground">
+                    {audioFadeInDuration.toFixed(1)} s
+                  </span>
+                </span>
+                <input
+                  id="song-fade-in"
+                  type="range"
+                  min={0}
+                  max={AUDIO_FADE_DURATION_MAX}
+                  step={0.1}
+                  value={audioFadeInDuration}
+                  aria-label="Qo‘shiq fade-in davomiyligi"
+                  onChange={(event) => setAudioFadeInDuration(Number(event.currentTarget.value))}
+                  className="w-full accent-primary"
+                />
+              </label>
+              <label htmlFor="song-fade-out" className="min-w-0">
+                <span className="mb-1 flex items-center justify-between gap-2 text-xs text-muted-foreground">
+                  <span>Yumshoq yakunlanish</span>
+                  <span className="shrink-0 font-mono text-foreground">
+                    {audioFadeOutDuration.toFixed(1)} s
+                  </span>
+                </span>
+                <input
+                  id="song-fade-out"
+                  type="range"
+                  min={0}
+                  max={AUDIO_FADE_DURATION_MAX}
+                  step={0.1}
+                  value={audioFadeOutDuration}
+                  aria-label="Qo‘shiq fade-out davomiyligi"
+                  onChange={(event) => setAudioFadeOutDuration(Number(event.currentTarget.value))}
+                  className="w-full accent-primary"
+                />
+              </label>
+            </div>
+            <p className="mt-2 text-[11px] text-muted-foreground">
+              Ovoz tinglash va eksport paytida eshitiladi; kartalar orasidagi sukunat o‘zgarmaydi.
+            </p>
+          </fieldset>
 
           <div className="glass-soft mt-3 rounded-2xl p-3">
             <p className="text-[10px] font-medium text-muted-foreground">

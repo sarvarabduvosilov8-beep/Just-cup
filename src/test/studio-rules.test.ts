@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vitest";
 import { buildCodeLines, shiftCodeLineStart } from "@/lib/studio/code-lines";
+import {
+  applySongFadeToSamples,
+  AUDIO_FADE_DURATION_MAX,
+  DEFAULT_AUDIO_FADE_DURATION,
+  getSongFadeGain,
+} from "@/lib/studio/audio-fades";
 import { DAILY_LIMIT, canCreateVideo } from "@/lib/studio/limits";
 import { DEFAULT_EXPORT_LAYOUT, EXPORT_LAYOUTS, getLayoutDimensions } from "@/lib/studio/layouts";
 import { QUALITY_PRESETS } from "@/lib/studio/quality";
@@ -15,10 +21,50 @@ import {
 import { getTheme } from "@/lib/studio/themes";
 import {
   areVideoCardsEqual,
+  DEFAULT_VIDEO_CARD_TRANSITION,
   DEFAULT_VIDEO_CARDS,
   getVideoSequenceDuration,
+  getVideoSequenceFadeOpacity,
   getVideoSequencePosition,
 } from "@/lib/studio/video-cards";
+import {
+  readVideoCardPresets,
+  VIDEO_CARD_PRESETS_STORAGE_KEY,
+  writeVideoCardPresets,
+} from "@/lib/studio/video-card-presets";
+
+describe("song audio fades", () => {
+  it("defaults to no fade and clamps each duration to three seconds", () => {
+    expect(DEFAULT_AUDIO_FADE_DURATION).toBe(0);
+    expect(AUDIO_FADE_DURATION_MAX).toBe(3);
+    expect(getSongFadeGain(0, 10, 0, 0)).toBe(1);
+    expect(getSongFadeGain(0.5, 10, 8, 8)).toBeCloseTo(1 / 6);
+  });
+
+  it("fades the beginning and end of the song with a shared preview envelope", () => {
+    expect(getSongFadeGain(0, 10, 2, 2)).toBe(0);
+    expect(getSongFadeGain(1, 10, 2, 2)).toBeCloseTo(0.5);
+    expect(getSongFadeGain(2, 10, 2, 2)).toBe(1);
+    expect(getSongFadeGain(9, 10, 2, 2)).toBeCloseTo(0.5);
+    expect(getSongFadeGain(10, 10, 2, 2)).toBe(0);
+    expect(getSongFadeGain(2, 4, 3, 3)).toBeCloseTo(2 / 3);
+  });
+
+  it("applies the same envelope to exported audio samples across chunk boundaries", () => {
+    const samples = new Float32Array([1, 1, 1, 1]);
+    applySongFadeToSamples(samples, 8, 10, 1.2, 1, 0);
+    expect(samples[0]).toBeCloseTo(0.8);
+    expect(samples[1]).toBeCloseTo(0.9);
+    expect(samples[2]).toBe(1);
+    expect(samples[3]).toBe(1);
+
+    const endSamples = new Float32Array([1, 1, 1]);
+    applySongFadeToSamples(endSamples, 9, 10, 1.2, 0, 0.5);
+    expect(endSamples[0]).toBeCloseTo(0.6);
+    expect(endSamples[1]).toBeCloseTo(0.4);
+    expect(endSamples[2]).toBeCloseTo(0.2);
+  });
+});
 
 describe("daily limit", () => {
   it("lets a visitor create 3 videos a day and blocks the 4th", () => {
@@ -134,6 +180,71 @@ describe("opening and closing video cards", () => {
     expect(getVideoSequencePosition(1, 12, cards)).toMatchObject({ kind: "opening", time: 1 });
     expect(getVideoSequencePosition(2, 12, cards)).toMatchObject({ kind: "lyrics", time: 0 });
     expect(getVideoSequencePosition(14, 12, cards)).toMatchObject({ kind: "closing", time: 0 });
+  });
+});
+
+describe("video card transitions", () => {
+  const cards = {
+    opening: { enabled: true, text: "Title", background: "theme" as const, duration: 2 },
+    closing: { enabled: true, text: "Thanks", background: "theme" as const, duration: 4 },
+  };
+
+  it("uses cuts by default and fades through black at both card boundaries", () => {
+    expect(DEFAULT_VIDEO_CARD_TRANSITION).toBe("cut");
+    expect(getVideoSequenceFadeOpacity(2, 12, cards, "cut")).toBe(0);
+    expect(getVideoSequenceFadeOpacity(1.85, 12, cards, "fade")).toBeCloseTo(0.5);
+    expect(getVideoSequenceFadeOpacity(2, 12, cards, "fade")).toBe(1);
+    expect(getVideoSequenceFadeOpacity(2.15, 12, cards, "fade")).toBeCloseTo(0.5);
+    expect(getVideoSequenceFadeOpacity(13.85, 12, cards, "fade")).toBeCloseTo(0.5);
+    expect(getVideoSequenceFadeOpacity(14, 12, cards, "fade")).toBe(1);
+    expect(getVideoSequenceFadeOpacity(14.15, 12, cards, "fade")).toBeCloseTo(0.5);
+  });
+
+  it("does not fade when the sequence has no card boundaries", () => {
+    expect(getVideoSequenceFadeOpacity(4, 12, DEFAULT_VIDEO_CARDS, "fade")).toBe(0);
+  });
+});
+
+describe("saved video card presets", () => {
+  it("persists named card settings and reloads them from browser storage", () => {
+    const values = new Map<string, string>();
+    const storage: Pick<Storage, "getItem" | "setItem"> = {
+      getItem: (key) => values.get(key) ?? null,
+      setItem: (key, value) => {
+        values.set(key, value);
+      },
+    };
+    const preset = {
+      id: "preset-1",
+      name: "Opening and closing",
+      cards: {
+        opening: { enabled: true, text: "Welcome", background: "photo" as const, duration: 2.5 },
+        closing: { enabled: false, text: "Thanks", background: "theme" as const, duration: 4 },
+      },
+    };
+
+    writeVideoCardPresets(storage, [preset]);
+
+    expect(values.get(VIDEO_CARD_PRESETS_STORAGE_KEY)).toContain("Opening and closing");
+    expect(readVideoCardPresets(storage)).toEqual([preset]);
+  });
+
+  it("ignores malformed or invalid saved entries", () => {
+    const storage: Pick<Storage, "getItem"> = {
+      getItem: () =>
+        JSON.stringify([
+          {
+            id: "invalid",
+            name: "Invalid",
+            cards: {
+              ...DEFAULT_VIDEO_CARDS,
+              opening: { ...DEFAULT_VIDEO_CARDS.opening, duration: 50 },
+            },
+          },
+        ]),
+    };
+    expect(readVideoCardPresets(storage)).toEqual([]);
+    expect(readVideoCardPresets({ getItem: () => "{" })).toEqual([]);
   });
 });
 

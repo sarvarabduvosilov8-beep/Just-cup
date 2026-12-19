@@ -9,6 +9,10 @@ export type VideoCard = {
 };
 
 export type VideoCards = Record<VideoCardId, VideoCard>;
+export type VideoCardTransition = "cut" | "fade";
+
+export const DEFAULT_VIDEO_CARD_TRANSITION: VideoCardTransition = "cut";
+export const VIDEO_CARD_FADE_DURATION = 0.6;
 
 export const DEFAULT_VIDEO_CARDS: VideoCards = {
   opening: { enabled: false, text: "", background: "theme", duration: 3 },
@@ -51,6 +55,35 @@ export function getVideoSequencePosition(
 
   time -= duration;
   return { kind: "closing", card: cards.closing, time };
+}
+
+export function getVideoSequenceFadeOpacity(
+  requestedTime: number,
+  audioDuration: number,
+  cards: VideoCards,
+  transition: VideoCardTransition,
+): number {
+  const duration = Math.max(0, audioDuration);
+  if (transition !== "fade" || duration === 0) return 0;
+
+  const halfFadeDuration = VIDEO_CARD_FADE_DURATION / 2;
+  const openingDuration = cards.opening.enabled ? cards.opening.duration : 0;
+  const boundaries = [
+    ...(cards.opening.enabled ? [openingDuration] : []),
+    ...(cards.closing.enabled ? [openingDuration + duration] : []),
+  ];
+  const time = Math.max(0, requestedTime);
+
+  return boundaries.reduce((opacity, boundary) => {
+    const fadeStart = boundary - halfFadeDuration;
+    const fadeEnd = boundary + halfFadeDuration;
+    if (time < fadeStart || time > fadeEnd) return opacity;
+    const boundaryOpacity =
+      time < boundary
+        ? (time - fadeStart) / halfFadeDuration
+        : 1 - (time - boundary) / halfFadeDuration;
+    return Math.max(opacity, boundaryOpacity);
+  }, 0);
 }
 
 export function areVideoCardsEqual(a: VideoCards, b: VideoCards): boolean {
