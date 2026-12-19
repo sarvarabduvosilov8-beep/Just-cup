@@ -1792,7 +1792,7 @@ export function Studio({ status }: { status: StudioStatus }) {
               </p>
               <div className="mt-1 divide-y divide-border">
                 {extraSections.filter((section) => section.ready || hasProject).map((section) => {
-                  const open = showItem(section.id);
+                  const open = openSection === section.id;
                   return (
                     <div key={section.id} className="py-1">
                       <button
