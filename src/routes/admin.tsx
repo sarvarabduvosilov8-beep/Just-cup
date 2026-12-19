@@ -67,36 +67,50 @@ function Admin() {
 
   return (
     <>
-      <div className="neon-backdrop" aria-hidden="true" />
-      <main className="mx-auto flex min-h-screen w-full max-w-md flex-col gap-6 px-4 pt-5 pb-10">
+      <div className="page-bg" aria-hidden="true" />
+      <main className="mx-auto flex min-h-screen w-full max-w-md flex-col gap-4 px-4 pt-5 pb-10">
         <Brand />
-        <section className="glass rounded-3xl p-6" data-ready={ready}>
-          <h1 className="text-2xl font-semibold tracking-tight">Admin</h1>
+        <section className="panel rounded-2xl p-5" data-ready={ready}>
+          <h1 className="text-lg font-semibold tracking-tight">Admin</h1>
           {status.isAdmin ? (
             <>
-              <p className="mt-2 text-sm text-muted-foreground">
-                Siz admin sifatida kirgansiz. Kunlik limit yo‘q — cheksiz video yaratib, eksport qilishingiz mumkin.
+              <p className="mt-1 text-sm text-muted-foreground">
+                Kunlik limit yo‘q — cheksiz video yaratib, eksport qilishingiz mumkin.
               </p>
-              <Link to="/" className="btn-neon mt-5 block rounded-2xl px-4 py-3.5 text-center font-semibold">
+              <Link
+                to="/"
+                className="btn-primary mt-4 block rounded-xl px-4 py-3 text-center text-sm font-semibold"
+              >
                 Studiyaga o‘tish
               </Link>
-              <div className="glass-soft mt-4 rounded-2xl p-4">
+
+              <div className="mt-5 border-t border-border pt-5">
                 <div className="flex items-center justify-between gap-3">
-                  <h2 className="font-semibold">Oxirgi 7 kun statistikasi</h2>
-                  <button type="button" onClick={() => void overview.refetch()} className="text-xs text-muted-foreground underline">Yangilash</button>
+                  <h2 className="text-sm font-semibold">Oxirgi 7 kun</h2>
+                  <button
+                    type="button"
+                    onClick={() => void overview.refetch()}
+                    className="text-xs text-muted-foreground underline underline-offset-4"
+                  >
+                    Yangilash
+                  </button>
                 </div>
                 {overview.isPending ? (
                   <p className="mt-3 text-sm text-muted-foreground">Statistika yuklanmoqda…</p>
                 ) : overview.data?.ok ? (
                   <>
                     <div className="mt-3 grid grid-cols-2 gap-2">
-                      <div className="rounded-xl bg-background/40 p-3">
+                      <div className="rounded-xl border border-border p-3">
                         <p className="text-xs text-muted-foreground">Jami videolar</p>
-                        <p className="mt-1 text-2xl font-semibold tabular-nums">{overview.data.data.totalVideos}</p>
+                        <p className="mt-1 text-2xl font-semibold tabular-nums">
+                          {overview.data.data.totalVideos}
+                        </p>
                       </div>
-                      <div className="rounded-xl bg-background/40 p-3">
+                      <div className="rounded-xl border border-border p-3">
                         <p className="text-xs text-muted-foreground">Faol foydalanuvchilar</p>
-                        <p className="mt-1 text-2xl font-semibold tabular-nums">{overview.data.data.activeVisitors}</p>
+                        <p className="mt-1 text-2xl font-semibold tabular-nums">
+                          {overview.data.data.activeVisitors}
+                        </p>
                       </div>
                     </div>
                     <div className="mt-4 flex h-24 items-end gap-2" aria-label="Kunlik video statistikasi">
@@ -114,11 +128,14 @@ function Admin() {
                     </div>
                   </>
                 ) : (
-                  <p role="status" className="mt-3 text-sm text-muted-foreground">{overview.data?.error ?? "Statistika hozircha mavjud emas."}</p>
+                  <p role="status" className="mt-3 text-sm text-muted-foreground">
+                    {overview.data?.error ?? "Statistika hozircha mavjud emas."}
+                  </p>
                 )}
               </div>
-              <div className="glass-soft mt-4 rounded-2xl p-4">
-                <h2 className="font-semibold">Telegram bot</h2>
+
+              <div className="mt-5 border-t border-border pt-5">
+                <h2 className="text-sm font-semibold">Telegram bot</h2>
                 <p className="mt-1 text-sm text-muted-foreground">
                   Webhook va bot buyruqlari serverdagi maxfiy kalitlar orqali sozlanadi.
                 </p>
@@ -126,7 +143,7 @@ function Admin() {
                   type="button"
                   onClick={() => telegramSetup.mutate()}
                   disabled={telegramSetup.isPending}
-                  className="btn-neon mt-3 w-full rounded-xl px-4 py-3 text-sm font-semibold disabled:opacity-60"
+                  className="btn-primary mt-3 w-full rounded-xl px-4 py-3 text-sm font-semibold disabled:opacity-60"
                 >
                   {telegramSetup.isPending ? "Telegram sozlanmoqda…" : "Telegram botni sozlash"}
                 </button>
@@ -140,14 +157,16 @@ function Admin() {
                   </p>
                 )}
                 {telegramSetup.isError && (
-                  <p role="alert" className="mt-3 text-sm text-destructive">Telegram sozlamasini tekshirishda xatolik yuz berdi.</p>
+                  <p role="alert" className="mt-3 text-sm text-destructive">
+                    Telegram sozlamasini tekshirishda xatolik yuz berdi.
+                  </p>
                 )}
               </div>
               <button
                 type="button"
                 onClick={() => logout.mutate()}
                 disabled={logout.isPending}
-                className="glass-soft mt-3 w-full rounded-2xl px-4 py-3 text-sm font-medium disabled:opacity-60"
+                className="mt-5 w-full rounded-xl px-4 py-3 text-sm font-medium text-muted-foreground transition hover:text-foreground disabled:opacity-60"
               >
                 Chiqish
               </button>
@@ -170,7 +189,7 @@ function Admin() {
                 required
                 value={password}
                 onChange={(event) => setPassword(event.target.value)}
-                className="glass-soft rounded-2xl px-4 py-3 text-base outline-hidden focus-visible:ring-3 focus-visible:ring-ring"
+                className="rounded-xl border border-input bg-background px-4 py-3 text-base outline-hidden focus-visible:ring-2 focus-visible:ring-ring"
               />
               {error && (
                 <p role="alert" className="text-sm text-destructive">
@@ -180,7 +199,7 @@ function Admin() {
               <button
                 type="submit"
                 disabled={login.isPending || !ready}
-                className="btn-neon rounded-2xl px-4 py-3.5 font-semibold disabled:opacity-60"
+                className="btn-primary rounded-xl px-4 py-3 text-sm font-semibold disabled:opacity-60"
               >
                 {login.isPending ? "Tekshirilmoqda…" : "Kirish"}
               </button>

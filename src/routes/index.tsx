@@ -32,22 +32,14 @@ function Index() {
   const { data: status } = useSuspenseQuery(studioStatusQuery);
   return (
     <>
-      <div className="neon-backdrop" aria-hidden="true" />
-      <main className="mx-auto flex min-h-screen w-full max-w-md flex-col gap-6 px-4 pt-5 pb-10">
+      <div className="page-bg" aria-hidden="true" />
+      <main className="mx-auto flex min-h-screen w-full max-w-md flex-col gap-4 px-4 pt-5 pb-10 lg:max-w-5xl">
         <Brand />
-        <div>
-          <div className="flex items-center justify-between gap-3">
-            <p className="font-mono text-xs text-muted-foreground">{"// lyrics.js"}</p>
-            <UsageBadge status={status} />
-          </div>
-          <h1 className="mt-2 text-3xl leading-tight font-semibold tracking-tight text-balance">
-            Qo‘shiq so‘zlari <span className="text-primary">kod</span> bo‘lib yoziladi
-            <span className="caret ml-1.5" aria-hidden="true" />
+        <div className="flex items-center justify-between gap-3">
+          <h1 className="text-xl leading-tight font-semibold tracking-tight">
+            Qo‘shiqdan <span className="text-primary">video</span>
           </h1>
-          <p className="mt-3 text-sm leading-relaxed text-muted-foreground">
-            Faylni yuklang — qolganini o‘zimiz qilamiz: so‘zlarni aniqlaymiz, videoni chizamiz va tayyor MP4 ni
-            pastda beramiz.
-          </p>
+          <UsageBadge status={status} />
         </div>
         <Studio status={status} />
         <footer className="mt-auto pt-4 text-center text-xs text-muted-foreground">

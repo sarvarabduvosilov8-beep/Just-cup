@@ -2,6 +2,7 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useServerFn } from "@tanstack/react-start";
 import {
   Check,
+  ChevronDown,
   Download,
   ImagePlus,
   Loader2,
@@ -14,6 +15,7 @@ import {
   TriangleAlert,
   UploadCloud,
 } from "lucide-react";
+import type { ReactNode } from "react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   createMediaUpload,
@@ -121,6 +123,45 @@ type BackgroundSelection = {
   url: string;
   fileName: string;
 };
+type FlowStage = "upload" | "style" | "result";
+
+/** Cap the preview box height so a vertical frame does not push the controls off-screen. */
+function previewFrame(layout: (typeof EXPORT_LAYOUTS)[number]): { maxWidth: string } {
+  const maxHeight = 380;
+  if (layout.id === "landscape") return { maxWidth: "100%" };
+  return {
+    maxWidth: `${Math.round((maxHeight * layout.aspectWidth) / layout.aspectHeight)}px`,
+  };
+}
+
+type ExtraSection = {
+  id: string;
+  label: string;
+  summary: string;
+  ready?: boolean;
+  render: () => ReactNode;
+};
+
+const FLOW_STAGES: { id: FlowStage; label: string }[] = [
+  { id: "upload", label: "Yuklash" },
+  { id: "style", label: "Uslub" },
+  { id: "result", label: "Natija" },
+];
+
+/** Short description of the current lyric style for the collapsed settings row. */
+function lyricStyleSummary(style: LyricStyle): string {
+  const parts: string[] = [];
+  if (style.font !== DEFAULT_LYRIC_STYLE.font) {
+    parts.push(LYRIC_FONTS.find((font) => font.id === style.font)?.label ?? style.font);
+  }
+  if (style.size !== DEFAULT_LYRIC_STYLE.size) parts.push(`${style.size}%`);
+  const alignment = LYRIC_ALIGNMENT_OPTIONS.find((option) => option.id === style.alignment);
+  if (style.alignment !== DEFAULT_LYRIC_STYLE.alignment && alignment) parts.push(alignment.label);
+  const readability = LYRIC_READABILITY_OPTIONS.find((option) => option.id === style.readability);
+  if (style.readability !== DEFAULT_LYRIC_STYLE.readability && readability) parts.push(readability.label);
+  if (style.color !== null) parts.push("Maxsus rang");
+  return parts.length > 0 ? parts.join(" · ") : "Tema uslubi";
+}
 
 const MAX_BACKGROUND_IMAGE_BYTES = 20 * 1024 * 1024;
 
@@ -200,7 +241,10 @@ export function Studio({ status }: { status: StudioStatus }) {
   const [lines, setLines] = useState<CodeLine[]>([]);
   const [previewTime, setPreviewTime] = useState(0);
   const [result, setResult] = useState<Result | null>(null);
+  const [stage, setStage] = useState<FlowStage>("upload");
+  const [openSection, setOpenSection] = useState<string | null>(null);
   const project = useRef<Project | null>(null);
+  const flowTop = useRef<HTMLDivElement>(null);
   const resultUrl = useRef<string | null>(null);
   const sourceUrl = useRef<string | null>(null);
   const audioRef = useRef<HTMLAudioElement>(null);
@@ -210,12 +254,10 @@ export function Studio({ status }: { status: StudioStatus }) {
   const inputRef = useRef<HTMLInputElement>(null);
   const backgroundInputRef = useRef<HTMLInputElement>(null);
   const backgroundUrlRef = useRef<string | null>(null);
-  const resultRef = useRef<HTMLElement>(null);
   const sequencePreviewTimeRef = useRef(0);
   const [background, setBackground] = useState<BackgroundSelection | null>(null);
   const [backgroundLoading, setBackgroundLoading] = useState(false);
   const [backgroundError, setBackgroundError] = useState<string | null>(null);
-  const [ready, setReady] = useState(false);
   const [initData, setInitData] = useState<string | null>(null);
   const [bot, setBot] = useState<BotState>({ kind: "idle" });
   const sendFn = useServerFn(sendToTelegram);
@@ -228,9 +270,9 @@ export function Studio({ status }: { status: StudioStatus }) {
       height: number;
     }) => sendFn({ data }),
   });
+  const ready = true;
   useEffect(() => {
     setInitData(telegramInitData());
-    setReady(true);
   }, []);
 
   useEffect(() => {
@@ -317,10 +359,6 @@ export function Studio({ status }: { status: StudioStatus }) {
     [],
   );
 
-  useEffect(() => {
-    if (result) resultRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
-  }, [result]);
-
   const busy = phase.kind === "working";
   const allowed = canCreateVideo(status);
   const currentProject = project.current;
@@ -394,6 +432,366 @@ export function Studio({ status }: { status: StudioStatus }) {
       : sequencePosition.kind === "closing"
         ? "Yakun kartasi"
         : "Qo‘shiq matni";
+  const frame = previewFrame(selectedLayout);
+  const hasProject = lines.length > 0 && currentProject !== null;
+  const extraSections: ExtraSection[] = [
+    {
+      id: "background",
+      label: "Fon rasmi",
+      summary: background ? background.fileName : "Tanlanmagan",
+      render: () => (
+        <div className="rounded-xl border border-border p-3">
+          <input
+            ref={backgroundInputRef}
+            type="file"
+            accept="image/*"
+            className="sr-only"
+            aria-label="Video uchun orqa fon rasmi"
+            disabled={busy || backgroundLoading}
+            onChange={(event) => {
+              const file = event.target.files?.[0];
+              event.target.value = "";
+              if (file) chooseBackground(file);
+            }}
+          />
+          <p className="truncate text-sm">
+            {backgroundLoading ? "Rasm yuklanmoqda…" : background ? background.fileName : "Ixtiyoriy rasm · 20 MB gacha"}
+          </p>
+          <div className="mt-2 flex flex-wrap gap-2">
+            <button
+              type="button"
+              disabled={busy || backgroundLoading}
+              onClick={() => backgroundInputRef.current?.click()}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-border px-3 py-1.5 text-xs font-medium transition hover:bg-accent disabled:opacity-60"
+            >
+              <ImagePlus className="size-3.5" aria-hidden="true" />
+              {background ? "Rasmni almashtirish" : "Rasm tanlash"}
+            </button>
+            {background && (
+              <button
+                type="button"
+                disabled={busy}
+                onClick={removeBackground}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-border px-3 py-1.5 text-xs font-medium transition hover:bg-accent disabled:opacity-60"
+              >
+                <Trash2 className="size-3.5" aria-hidden="true" /> Olib tashlash
+              </button>
+            )}
+          </div>
+          {backgroundError && <p role="alert" className="mt-2 text-sm text-destructive">{backgroundError}</p>}
+        </div>
+      ),
+    },
+    {
+      id: "text",
+      label: "Matn ko‘rinishi",
+      summary: lyricStyleSummary(lyricStyle),
+      render: () => textControls(),
+    },
+    {
+      id: "cards",
+      label: "Kirish va yakun kartalari",
+      summary: cardsSummary(),
+      render: () => (
+        <fieldset disabled={busy || sequencePreviewPlaying} className="min-w-0">
+          <div className="space-y-3">
+            {VIDEO_CARD_CONTROLS.map(({ id, label }) => {
+              const card = videoCards[id];
+              const textId = `video-card-${id}-text`;
+              const backgroundId = `video-card-${id}-background`;
+              return (
+                <article key={id} className="rounded-xl border border-border p-3">
+                  <div className="flex items-center justify-between gap-3">
+                    <h3 className="text-sm font-semibold">{label}</h3>
+                    <button
+                      type="button"
+                      aria-pressed={card.enabled}
+                      aria-label={`${label} ${card.enabled ? "o‘chirish" : "yoqish"}`}
+                      onClick={() => updateVideoCard(id, { enabled: !card.enabled })}
+                      className={cn(
+                        "rounded-lg px-3 py-1.5 text-xs font-medium transition",
+                        card.enabled
+                          ? "bg-primary text-primary-foreground"
+                          : "border border-border text-muted-foreground hover:text-foreground",
+                      )}
+                    >
+                      {card.enabled ? "Yoqilgan" : "Qo‘shish"}
+                    </button>
+                  </div>
+                  <label htmlFor={textId} className="mt-3 block">
+                    <span className="mb-1 block text-xs text-muted-foreground">Kartadagi matn</span>
+                    <textarea
+                      id={textId}
+                      rows={2}
+                      maxLength={180}
+                      value={card.text}
+                      placeholder={currentProject?.title ?? "Qo‘shiq nomi"}
+                      onChange={(event) => updateVideoCard(id, { text: event.currentTarget.value })}
+                      className="w-full resize-y rounded-lg border border-border bg-background px-3 py-2 text-sm text-foreground outline-none placeholder:text-muted-foreground focus-visible:ring-2 focus-visible:ring-ring"
+                    />
+                  </label>
+                  <div className="mt-3 grid grid-cols-2 gap-3">
+                    <label htmlFor={backgroundId} className="min-w-0">
+                      <span className="mb-1 block text-xs text-muted-foreground">Fon</span>
+                      <select
+                        id={backgroundId}
+                        value={card.background}
+                        onChange={(event) =>
+                          updateVideoCard(id, {
+                            background: event.currentTarget.value as VideoCardBackground,
+                          })
+                        }
+                        className="w-full rounded-lg border border-border bg-background px-2 py-2 text-xs text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                      >
+                        <option value="theme">Joriy tema</option>
+                        <option value="photo" disabled={!background}>Tanlangan rasm</option>
+                      </select>
+                    </label>
+                    <label className="min-w-0">
+                      <span className="mb-1 flex items-center justify-between gap-2 text-xs text-muted-foreground">
+                        <span>Davomiyligi</span>
+                        <span className="font-mono text-foreground">{card.duration.toFixed(1)} s</span>
+                      </span>
+                      <input
+                        type="range"
+                        min={VIDEO_CARD_DURATION_MIN}
+                        max={VIDEO_CARD_DURATION_MAX}
+                        step={0.5}
+                        value={card.duration}
+                        aria-label={`${label} davomiyligi`}
+                        onChange={(event) =>
+                          updateVideoCard(id, { duration: Number(event.currentTarget.value) })
+                        }
+                        className="mt-1 w-full accent-primary"
+                      />
+                    </label>
+                  </div>
+                </article>
+              );
+            })}
+          </div>
+          <div className="mt-4">
+            <label htmlFor="video-card-transition" className="block text-xs text-muted-foreground">
+              O‘tish uslubi
+            </label>
+            <select
+              id="video-card-transition"
+              disabled={busy}
+              value={videoTransition}
+              onChange={(event) =>
+                changeSetting(() => setVideoTransition(event.currentTarget.value as VideoCardTransition))
+              }
+              className="mt-2 w-full rounded-lg border border-border bg-background px-3 py-2 text-sm text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            >
+              <option value="cut">Keskin almashish</option>
+              <option value="fade">Fade</option>
+            </select>
+          </div>
+          <div className="mt-4 border-t border-border pt-4">
+            <label htmlFor="video-card-preset-name" className="block text-xs text-muted-foreground">
+              Saqlash uchun preset nomi
+            </label>
+            <div className="mt-2 flex gap-2">
+              <input
+                id="video-card-preset-name"
+                type="text"
+                maxLength={40}
+                value={videoCardPresetName}
+                onChange={(event) => {
+                  setVideoCardPresetName(event.currentTarget.value);
+                  setVideoCardPresetMessage(null);
+                }}
+                placeholder="Masalan, Bayramona"
+                className="min-w-0 flex-1 rounded-lg border border-border bg-background px-3 py-2 text-sm text-foreground outline-none placeholder:text-muted-foreground focus-visible:ring-2 focus-visible:ring-ring"
+              />
+              <button
+                type="button"
+                disabled={!videoCardPresetName.trim()}
+                onClick={saveVideoCardPreset}
+                className="btn-primary shrink-0 rounded-lg px-3 py-2 text-xs font-medium disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                Presetni saqlash
+              </button>
+            </div>
+            <label htmlFor="video-card-preset-select" className="mt-3 block text-xs text-muted-foreground">
+              Saqlangan presetlar
+            </label>
+            <div className="mt-2 grid grid-cols-[minmax(0,1fr)_auto] gap-2">
+              <select
+                id="video-card-preset-select"
+                value={selectedVideoCardPresetId}
+                onChange={(event) => {
+                  setSelectedVideoCardPresetId(event.currentTarget.value);
+                  setVideoCardPresetMessage(null);
+                }}
+                className="min-w-0 rounded-lg border border-border bg-background px-2 py-2 text-xs text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              >
+                <option value="">Preset tanlang</option>
+                {videoCardPresets.map((preset) => (
+                  <option key={preset.id} value={preset.id}>{preset.name}</option>
+                ))}
+              </select>
+              <button
+                type="button"
+                disabled={!selectedVideoCardPresetId}
+                onClick={applyVideoCardPreset}
+                className="rounded-lg border border-border px-3 py-2 text-xs font-medium text-foreground transition hover:bg-accent disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                Qo‘llash
+              </button>
+            </div>
+            {videoCardPresetMessage && (
+              <p className="mt-2 text-xs text-muted-foreground" role="status" aria-live="polite">
+                {videoCardPresetMessage}
+              </p>
+            )}
+          </div>
+        </fieldset>
+      ),
+    },
+    {
+      id: "music",
+      label: "Musiqa effektlari",
+      summary: `Yumshoq boshlanish ${audioFadeInDuration.toFixed(1)} s · yakun ${audioFadeOutDuration.toFixed(1)} s`,
+      render: () => (
+        <fieldset disabled={busy} className="min-w-0">
+          <div className="grid grid-cols-2 gap-3">
+            <label htmlFor="song-fade-in" className="min-w-0">
+              <span className="mb-1 flex items-center justify-between gap-2 text-xs text-muted-foreground">
+                <span>Yumshoq boshlanish</span>
+                <span className="shrink-0 font-mono text-foreground">{audioFadeInDuration.toFixed(1)} s</span>
+              </span>
+              <input
+                id="song-fade-in"
+                type="range"
+                min={0}
+                max={AUDIO_FADE_DURATION_MAX}
+                step={0.1}
+                value={audioFadeInDuration}
+                aria-label="Qo‘shiq fade-in davomiyligi"
+                onChange={(event) =>
+                  changeSetting(() => setAudioFadeInDuration(Number(event.currentTarget.value)))
+                }
+                className="w-full accent-primary"
+              />
+            </label>
+            <label htmlFor="song-fade-out" className="min-w-0">
+              <span className="mb-1 flex items-center justify-between gap-2 text-xs text-muted-foreground">
+                <span>Yumshoq yakunlanish</span>
+                <span className="shrink-0 font-mono text-foreground">{audioFadeOutDuration.toFixed(1)} s</span>
+              </span>
+              <input
+                id="song-fade-out"
+                type="range"
+                min={0}
+                max={AUDIO_FADE_DURATION_MAX}
+                step={0.1}
+                value={audioFadeOutDuration}
+                aria-label="Qo‘shiq fade-out davomiyligi"
+                onChange={(event) =>
+                  changeSetting(() => setAudioFadeOutDuration(Number(event.currentTarget.value)))
+                }
+                className="w-full accent-primary"
+              />
+            </label>
+          </div>
+          <p className="mt-2 text-[11px] text-muted-foreground">
+            Ovoz tinglash va eksport paytida eshitiladi; kartalar orasidagi sukunat o‘zgarmaydi.
+          </p>
+        </fieldset>
+      ),
+    },
+    {
+      id: "timing",
+      label: "Matn vaqtlarini sozlash",
+      ready: hasProject,
+      summary: `${lines.length} satr · ${timingEdited ? "Tahrirlangan" : "Avtomatik"}`,
+      render: () => (
+        <div className="min-w-0">
+          <div className="rounded-lg border border-border p-3">
+            <p className="text-[10px] font-medium text-muted-foreground">
+              Sinxron ko‘rinish · satr {activeLineIndex + 1}
+            </p>
+            <p className="mt-1 min-h-5 overflow-hidden font-mono text-xs text-foreground" aria-live="off">
+              {previewText || "…"}
+            </p>
+          </div>
+          <p className="mt-3 text-xs text-muted-foreground">
+            Avtomatik aniqlangan vaqtlar boshlang‘ich holatda. Har bir satrni audio bilan tekshirib suring.
+          </p>
+          <div className="mt-3 max-h-80 space-y-2 overflow-y-auto pr-1">
+            {lines.map((line, index) => {
+              const minimum = lines[index - 1]?.start ?? 0;
+              const maximum = lines[index + 1]?.start ?? duration;
+              const active = index === activeLineIndex;
+              return (
+                <article
+                  key={index}
+                  className={cn(
+                    "rounded-xl border p-3 transition-colors",
+                    active ? "border-primary/50 bg-primary/5" : "border-border",
+                  )}
+                >
+                  <div className="grid grid-cols-[minmax(0,1fr)_5.5rem_2.25rem] items-center gap-2">
+                    <div className="min-w-0">
+                      <p className="text-[10px] text-muted-foreground">Satr {index + 1}</p>
+                      <p className="truncate font-mono text-xs" title={lineText(line)}>{lineText(line)}</p>
+                    </div>
+                    <label className="min-w-0">
+                      <span className="block text-[9px] text-muted-foreground">Boshlanish (s)</span>
+                      <input
+                        type="number"
+                        min={minimum}
+                        max={maximum}
+                        step={0.01}
+                        value={line.start.toFixed(2)}
+                        disabled={busy}
+                        aria-label={`Satr ${index + 1} boshlanish vaqti, soniya`}
+                        onChange={(event) => {
+                          const value = event.currentTarget.valueAsNumber;
+                          if (Number.isFinite(value)) updateLineStart(index, value);
+                        }}
+                        className="mt-1 w-full rounded-md border border-border bg-background px-2 py-1 font-mono text-xs text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                      />
+                    </label>
+                    <button
+                      type="button"
+                      disabled={busy}
+                      aria-label={`Satr ${index + 1} dan tinglash`}
+                      onClick={() => {
+                        const audio = audioRef.current;
+                        if (!audio) return;
+                        seekPreview(line.start);
+                        void audio.play().catch(() => undefined);
+                      }}
+                      className="grid size-9 place-items-center rounded-lg border border-border text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-40"
+                    >
+                      <Play className="size-3.5" aria-hidden="true" />
+                    </button>
+                  </div>
+                  <input
+                    type="range"
+                    min={0}
+                    max={duration}
+                    step={0.01}
+                    value={Math.min(line.start, duration)}
+                    disabled={busy}
+                    aria-label={`Satr ${index + 1} vaqt jadvalidagi boshlanishi`}
+                    onChange={(event) => updateLineStart(index, Number(event.currentTarget.value))}
+                    className="mt-2 w-full accent-primary"
+                  />
+                  <p className="mt-1 text-right font-mono text-[9px] text-muted-foreground">
+                    {formatTime(minimum)} – {formatTime(maximum)}
+                  </p>
+                </article>
+              );
+            })}
+          </div>
+        </div>
+      ),
+    },
+  ];
+
 
   const connectAudioPreviewGraph = useCallback((audio: HTMLAudioElement) => {
     const existingContext = audioPreviewContextRef.current;
@@ -477,6 +875,12 @@ export function Studio({ status }: { status: StudioStatus }) {
   }, [sequencePreviewTime]);
 
   useEffect(() => {
+    if (!result) return;
+    setStage("result");
+    requestAnimationFrame(() => flowTop.current?.scrollIntoView({ behavior: "smooth", block: "start" }));
+  }, [result]);
+
+  useEffect(() => {
     if (!sequencePreviewPlaying) return;
     const startedAt = performance.now() - sequencePreviewTimeRef.current * 1000;
     const timer = window.setInterval(() => {
@@ -523,7 +927,6 @@ export function Studio({ status }: { status: StudioStatus }) {
       backgroundUrlRef.current = url;
       setBackground({ image, url, fileName: file.name });
       setBackgroundLoading(false);
-      if (project.current && result) void render(project.current, quality, theme, image);
     };
     image.onerror = () => {
       URL.revokeObjectURL(url);
@@ -538,7 +941,6 @@ export function Studio({ status }: { status: StudioStatus }) {
     backgroundUrlRef.current = null;
     setBackground(null);
     setBackgroundError(null);
-    if (project.current && result) void render(project.current, quality, theme, null);
   }
 
   async function render(
@@ -553,6 +955,10 @@ export function Studio({ status }: { status: StudioStatus }) {
     targetAudioFadeInDuration: number = audioFadeInDuration,
     targetAudioFadeOutDuration: number = audioFadeOutDuration,
   ) {
+    setSequencePreviewPlaying(false);
+    audioRef.current?.pause();
+    setStage("result");
+    requestAnimationFrame(() => flowTop.current?.scrollIntoView({ behavior: "smooth", block: "start" }));
     setPhase({ kind: "working", step: "render", progress: 0 });
     try {
       const preset = getQuality(target);
@@ -611,10 +1017,16 @@ export function Studio({ status }: { status: StudioStatus }) {
     }
   }
 
+  function changeSetting(apply: () => void) {
+    apply();
+  }
+
   function updateVideoCard(id: VideoCardId, patch: Partial<VideoCards[VideoCardId]>) {
     setSequencePreviewPlaying(false);
     setSequencePreviewTime(0);
-    setVideoCards((current) => ({ ...current, [id]: { ...current[id], ...patch } }));
+    changeSetting(() =>
+      setVideoCards((current) => ({ ...current, [id]: { ...current[id], ...patch } })),
+    );
   }
 
   function saveVideoCardPreset() {
@@ -716,9 +1128,25 @@ export function Studio({ status }: { status: StudioStatus }) {
     });
   }
 
+  function goToStage(next: FlowStage) {
+    setStage(next);
+    requestAnimationFrame(() => flowTop.current?.scrollIntoView({ behavior: "smooth", block: "start" }));
+  }
+
+  /** Leave the finished result behind and open the upload step for a new song. */
+  function startNewSong() {
+    setSequencePreviewPlaying(false);
+    setResult(null);
+    goToStage("upload");
+    inputRef.current?.click();
+  }
+
   async function start(file: File) {
+    setStage("upload");
+    requestAnimationFrame(() => flowTop.current?.scrollIntoView({ behavior: "smooth", block: "start" }));
     setFileName(file.name);
     setResult(null);
+    setOpenSection(null);
     setLines([]);
     setPreviewTime(0);
     setSequencePreviewPlaying(false);
@@ -757,6 +1185,7 @@ export function Studio({ status }: { status: StudioStatus }) {
       sourceUrl.current = URL.createObjectURL(file);
       setLines(lines);
       setPreviewTime(0);
+      setStage("style");
       setPhase({ kind: "ready" });
     } catch (error) {
       fail(step, error);
@@ -808,570 +1237,338 @@ export function Studio({ status }: { status: StudioStatus }) {
 
   const stepIndex = phase.kind === "working" || phase.kind === "error" ? STEPS.findIndex((s) => s.id === phase.step) : -1;
 
-  return (
-    <div className="flex flex-col gap-4" data-ready={ready}>
-      <section className="glass rounded-3xl p-5">
-        <input
-          ref={inputRef}
-          type="file"
-          accept="audio/*,video/*,.mp3,.m4a,.wav,.ogg,.mp4,.mov,.webm"
-          className="sr-only"
-          aria-label="Qo‘shiq yoki video fayl"
-          disabled={busy || !allowed}
-          onChange={(event) => {
-            const file = event.target.files?.[0];
-            event.target.value = "";
-            if (file) void start(file);
-          }}
-        />
-        <button
-          type="button"
-          disabled={busy || !allowed}
-          onClick={() => inputRef.current?.click()}
-          className="glass-soft flex w-full flex-col items-center gap-3 rounded-2xl border-dashed px-4 py-8 text-center transition hover:bg-accent disabled:cursor-not-allowed disabled:opacity-60"
-        >
-          <span className="btn-neon grid size-14 place-items-center rounded-2xl">
-            <UploadCloud className="size-6" aria-hidden="true" />
-          </span>
-          <span className="text-base font-semibold">Qo‘shiq yoki video yuklash</span>
-          <span className="max-w-full truncate text-sm text-muted-foreground">
-            {fileName ?? "MP3, M4A, WAV, MP4 — 10 daqiqagacha"}
-          </span>
-        </button>
-        <input
-          ref={backgroundInputRef}
-          type="file"
-          accept="image/*"
-          className="sr-only"
-          aria-label="Video uchun orqa fon rasmi"
-          disabled={busy || backgroundLoading}
-          onChange={(event) => {
-            const file = event.target.files?.[0];
-            event.target.value = "";
-            if (file) chooseBackground(file);
-          }}
-        />
-        <div className="glass-soft mt-4 flex items-center gap-3 rounded-2xl p-3">
-          {background && (
-            <div
-              className="glass-soft relative grid w-16 shrink-0 place-items-center overflow-hidden rounded-xl border border-border"
-              style={{
-                aspectRatio: `${selectedLayout.aspectWidth} / ${selectedLayout.aspectHeight}`,
-              }}
-            >
-              <img
-                src={background.url}
-                alt=""
-                className="absolute inset-0 size-full object-cover"
-              />
-              <span className="absolute inset-0 bg-gradient-to-b from-black/35 via-black/55 to-black/75" />
-              <span
-                className="relative line-clamp-3 w-full px-1 font-semibold leading-tight"
-                style={{
-                  fontFamily: previewFont,
-                  fontSize: `${7 * (lyricStyle.size / 100)}px`,
-                  textAlign: previewAlignment,
-                  ...previewEffect,
-                }}
-              >
-                {previewPieces.length > 0
-                  ? previewPieces.map((piece, index) => (
-                      <span key={index} style={{ color: piece.color }}>{piece.text}</span>
-                    ))
-                  : "lyrics.js"}
-              </span>
-            </div>
-          )}
-          <div className="min-w-0 flex-1">
-            <p className="text-sm font-semibold">Orqa fon rasmi</p>
-            <p className="mt-0.5 truncate text-xs text-muted-foreground">
-              {backgroundLoading ? "Rasm yuklanmoqda…" : background?.fileName ?? "Ixtiyoriy rasm tanlang · 20 MB gacha"}
-            </p>
-            <div className="mt-2 flex gap-2">
-              <button
-                type="button"
-                disabled={busy || backgroundLoading}
-                onClick={() => backgroundInputRef.current?.click()}
-                className="glass-soft inline-flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-medium disabled:opacity-60"
-              >
-                <ImagePlus className="size-3.5" aria-hidden="true" />
-                {background ? "Rasmni almashtirish" : "Rasm tanlash"}
-              </button>
-              {background && (
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={removeBackground}
-                  className="glass-soft inline-flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-medium disabled:opacity-60"
-                >
-                  <Trash2 className="size-3.5" aria-hidden="true" /> Olib tashlash
-                </button>
-              )}
-            </div>
-          </div>
+  function textControls() {
+    const resetStyle = () => changeSetting(() => setLyricStyle(DEFAULT_LYRIC_STYLE));
+    return (
+      <fieldset disabled={busy} className="min-w-0">
+        <div className="flex justify-end">
+          <button
+            type="button"
+            aria-label="Matnni joriy tema uslubiga qaytarish"
+            disabled={areLyricStylesEqual(lyricStyle, DEFAULT_LYRIC_STYLE)}
+            onClick={resetStyle}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-border px-2.5 py-1.5 text-xs font-medium text-muted-foreground transition hover:text-foreground disabled:cursor-not-allowed disabled:opacity-40"
+          >
+            <RotateCcw className="size-3.5" aria-hidden="true" /> Temaga qaytarish
+          </button>
         </div>
-        {backgroundError && <p role="alert" className="mt-2 text-sm text-destructive">{backgroundError}</p>}
-        {!allowed && (
-          <p className="mt-3 text-center text-sm text-destructive">
-            {status.backendReady === false
-              ? "Bazaga ulanib bo‘lmadi. Vercel’da DATABASE_URL sozlamasini tekshiring."
-              : `Bugungi ${status.limit} ta bepul video tugadi. Ertaga yana urinib ko‘ring.`}
-          </p>
-        )}
 
-        <fieldset className="mt-5" disabled={busy}>
-          <legend className="mb-2 text-xs font-medium tracking-wide text-muted-foreground uppercase">Video sifati</legend>
-          <div className="glass-soft grid grid-cols-3 gap-1 rounded-2xl p-1">
-            {QUALITY_PRESETS.map((preset) => {
-              const dimensions = getLayoutDimensions(preset, layout);
-              return (
-                <button
-                  key={preset.id}
-                  type="button"
-                  aria-pressed={quality === preset.id}
-                  onClick={() => setQuality(preset.id)}
-                  className={cn(
-                    "min-w-0 rounded-xl px-2 py-2.5 text-center transition",
-                    quality === preset.id ? "btn-neon" : "text-muted-foreground hover:text-foreground",
-                  )}
-                >
-                  <span className="block text-sm font-semibold">{preset.label}</span>
-                  <span className="block truncate font-mono text-[10px] opacity-80">
-                    {dimensions.width}×{dimensions.height}
-                  </span>
-                </button>
-              );
-            })}
-          </div>
-          <p className="mt-2 text-xs text-muted-foreground">{getQuality(quality).hint}</p>
-        </fieldset>
-
-        <fieldset className="mt-5" disabled={busy}>
-          <legend className="mb-2 text-xs font-medium tracking-wide text-muted-foreground uppercase">
-            Eksport joylashuvi
-          </legend>
-          <div className="glass-soft grid grid-cols-3 gap-1 rounded-2xl p-1">
-            {EXPORT_LAYOUTS.map((preset) => {
-              const dimensions = getLayoutDimensions(getQuality(quality), preset.id);
-              const active = layout === preset.id;
-              return (
-                <button
-                  key={preset.id}
-                  type="button"
-                  aria-pressed={active}
-                  onClick={() => setLayout(preset.id)}
-                  className={cn(
-                    "min-w-0 rounded-xl px-1 py-2.5 text-center transition",
-                    active ? "btn-neon" : "text-muted-foreground hover:text-foreground",
-                  )}
-                >
-                  <span
-                    className="mx-auto block h-7 rounded border border-current/70"
-                    style={{ aspectRatio: `${preset.aspectWidth} / ${preset.aspectHeight}` }}
-                  />
-                  <span className="mt-1 block text-xs font-semibold">{preset.label}</span>
-                  <span className="block font-mono text-[9px] opacity-80">{preset.ratio}</span>
-                  <span className="block truncate font-mono text-[9px] opacity-70">
-                    {dimensions.width}×{dimensions.height}
-                  </span>
-                </button>
-              );
-            })}
-          </div>
-          <p className="mt-2 text-xs text-muted-foreground">
-            Nisbat fon rasmi va lyric joylashuvini eksportga moslaydi.
-          </p>
-        </fieldset>
-
-        <fieldset className="mt-5" disabled={busy}>
-          <legend className="mb-2 text-xs font-medium tracking-wide text-muted-foreground uppercase">Video uslubi · 20 ta tema</legend>
-          <div className="glass-soft grid max-h-56 grid-cols-2 gap-2 overflow-y-auto rounded-2xl p-2">
-            {VIDEO_THEMES.map((item) => (
+        <div className="mt-3">
+          <p className="mb-2 text-xs font-medium text-muted-foreground">Shrift</p>
+          <div className="grid grid-cols-3 gap-1 rounded-xl bg-muted/60 p-1">
+            {LYRIC_FONTS.map((font) => (
               <button
-                key={item.id}
+                key={font.id}
                 type="button"
-                aria-pressed={theme === item.id}
-                onClick={() => setTheme(item.id)}
+                aria-pressed={lyricStyle.font === font.id}
+                onClick={() => changeSetting(() => setLyricStyle((current) => ({ ...current, font: font.id })))}
                 className={cn(
-                  "flex min-w-0 items-center gap-2 rounded-xl border px-2.5 py-2 text-left text-xs transition",
-                  theme === item.id ? "border-primary bg-primary/10 text-foreground" : "border-transparent text-muted-foreground hover:bg-accent",
+                  "min-w-0 rounded-lg px-2 py-2 text-sm transition",
+                  lyricStyle.font === font.id
+                    ? "bg-primary text-primary-foreground"
+                    : "text-muted-foreground hover:text-foreground",
                 )}
+                style={{ fontFamily: font.family }}
               >
-                <span className="size-4 shrink-0 rounded-full border border-white/20" style={{ background: item.accent, boxShadow: `0 0 12px ${item.glow}` }} />
-                <span className="truncate">{item.name}</span>
+                {font.label}
               </button>
             ))}
           </div>
-          <p className="mt-2 text-xs text-muted-foreground">Uslubni almashtirsangiz, tayyor videoni yangi ranglarda qayta render qilishingiz mumkin.</p>
-        </fieldset>
+        </div>
 
-        <fieldset className="mt-5" disabled={busy}>
-          <legend className="flex items-center justify-between gap-3 text-xs font-medium tracking-wide text-muted-foreground uppercase">
-            <span>Matn ko‘rinishi</span>
+        <div className="mt-4">
+          <div className="mb-1 flex items-center justify-between gap-3">
+            <label htmlFor="lyric-size" className="text-xs font-medium text-muted-foreground">Matn o‘lchami</label>
+            <span className="font-mono text-xs text-foreground">{lyricStyle.size}%</span>
+          </div>
+          <input
+            id="lyric-size"
+            type="range"
+            min={LYRIC_SIZE_MIN}
+            max={LYRIC_SIZE_MAX}
+            step={5}
+            value={lyricStyle.size}
+            aria-label="Matn o‘lchami foizda"
+            onChange={(event) => {
+              const size = Number(event.currentTarget.value);
+              changeSetting(() => setLyricStyle((current) => ({ ...current, size })));
+            }}
+            className="w-full accent-primary"
+          />
+        </div>
+
+        <div className="mt-4">
+          <p className="mb-2 text-xs font-medium text-muted-foreground">Tekislash</p>
+          <div className="grid grid-cols-4 gap-1 rounded-xl bg-muted/60 p-1">
+            {LYRIC_ALIGNMENT_OPTIONS.map((option) => (
+              <button
+                key={option.id}
+                type="button"
+                aria-pressed={lyricStyle.alignment === option.id}
+                onClick={() =>
+                  changeSetting(() => setLyricStyle((current) => ({ ...current, alignment: option.id })))
+                }
+                className={cn(
+                  "min-w-0 rounded-lg px-1 py-2 text-xs transition",
+                  lyricStyle.alignment === option.id
+                    ? "bg-primary text-primary-foreground"
+                    : "text-muted-foreground hover:text-foreground",
+                )}
+              >
+                {option.label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <div className="mt-4 flex items-center justify-between gap-3">
+          <label htmlFor="lyric-color" className="text-xs font-medium text-muted-foreground">Matn rangi</label>
+          <div className="flex items-center gap-2">
+            <input
+              id="lyric-color"
+              type="color"
+              value={lyricStyle.color ?? previewColors.first}
+              aria-label="Matn rangini tanlash"
+              onChange={(event) => {
+                const color = event.currentTarget.value;
+                changeSetting(() => setLyricStyle((current) => ({ ...current, color })));
+              }}
+              className="size-9 cursor-pointer rounded-lg border border-border bg-transparent p-1"
+            />
             <button
               type="button"
-              aria-label="Matnni joriy tema uslubiga qaytarish"
-              disabled={areLyricStylesEqual(lyricStyle, DEFAULT_LYRIC_STYLE)}
-              onClick={() => setLyricStyle(DEFAULT_LYRIC_STYLE)}
-              className="glass-soft inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium normal-case tracking-normal text-muted-foreground transition hover:text-foreground disabled:cursor-not-allowed disabled:opacity-40"
+              aria-pressed={lyricStyle.color === null}
+              onClick={() => changeSetting(() => setLyricStyle((current) => ({ ...current, color: null })))}
+              className={cn(
+                "rounded-lg border border-border px-3 py-2 text-xs transition",
+                lyricStyle.color === null ? "text-foreground" : "text-muted-foreground hover:text-foreground",
+              )}
             >
-              <RotateCcw className="size-3.5" aria-hidden="true" /> Temaga qaytarish
+              Mavzu rangi
             </button>
-          </legend>
-
-          <div
-            className="relative mx-auto mt-3 grid max-w-full place-items-center overflow-hidden rounded-2xl border border-white/10 px-3 py-4"
-            style={{
-              aspectRatio: `${selectedLayout.aspectWidth} / ${selectedLayout.aspectHeight}`,
-              width: `${176 * selectedLayout.aspectWidth / selectedLayout.aspectHeight}px`,
-              height: "176px",
-              backgroundColor: previewTheme.background,
-            }}
-            role="img"
-            aria-label="Matn uslubi jonli ko‘rinishi"
-          >
-            {background && (
-              <img src={background.url} alt="" className="absolute inset-0 size-full object-cover" />
-            )}
-            <span className="absolute inset-0 bg-gradient-to-b from-black/40 via-black/60 to-black/80" />
-            <p
-              className="relative z-10 line-clamp-3 w-full max-w-[88%] font-bold leading-tight"
-              style={{
-                fontFamily: previewFont,
-                fontSize: `${Math.max(12, 22 * (lyricStyle.size / 100))}px`,
-                textAlign: previewAlignment,
-                ...previewEffect,
-              }}
-            >
-              {previewPieces.length > 0
-                ? previewPieces.map((piece, index) => (
-                    <span key={index} style={{ color: piece.color }}>{piece.text}</span>
-                  ))
-                : <span style={{ color: previewColor }}>Qo‘shiq matni shu yerda ko‘rinadi</span>}
-            </p>
           </div>
-          <p className="mt-2 text-xs text-muted-foreground">
-            {background ? `Tanlangan fon: ${background.fileName}` : `${previewTheme.name} fonida jonli ko‘rinish`}
-          </p>
+        </div>
 
-          <div className="mt-4">
-            <p className="mb-2 text-xs font-medium text-muted-foreground">Shrift</p>
-            <div className="glass-soft grid grid-cols-3 gap-1 rounded-2xl p-1">
-              {LYRIC_FONTS.map((font) => (
-                <button
-                  key={font.id}
-                  type="button"
-                  aria-pressed={lyricStyle.font === font.id}
-                  onClick={() => setLyricStyle((current) => ({ ...current, font: font.id }))}
-                  className={cn(
-                    "min-w-0 rounded-xl px-2 py-2 text-sm transition",
-                    lyricStyle.font === font.id
-                      ? "btn-neon"
-                      : "text-muted-foreground hover:text-foreground",
-                  )}
-                  style={{ fontFamily: font.family }}
-                >
-                  {font.label}
-                </button>
-              ))}
-            </div>
-          </div>
-
-          <div className="mt-4">
-            <div className="mb-1 flex items-center justify-between gap-3">
-              <label htmlFor="lyric-size" className="text-xs font-medium text-muted-foreground">Matn o‘lchami</label>
-              <span className="font-mono text-xs text-foreground">{lyricStyle.size}%</span>
-            </div>
-            <input
-              id="lyric-size"
-              type="range"
-              min={LYRIC_SIZE_MIN}
-              max={LYRIC_SIZE_MAX}
-              step={5}
-              value={lyricStyle.size}
-              aria-label="Matn o‘lchami foizda"
-              onChange={(event) =>
-                setLyricStyle((current) => ({ ...current, size: Number(event.currentTarget.value) }))
-              }
-              className="w-full accent-primary"
-            />
-          </div>
-
-          <div className="mt-4">
-            <p className="mb-2 text-xs font-medium text-muted-foreground">Tekislash</p>
-            <div className="glass-soft grid grid-cols-4 gap-1 rounded-2xl p-1">
-              {LYRIC_ALIGNMENT_OPTIONS.map((option) => (
-                <button
-                  key={option.id}
-                  type="button"
-                  aria-pressed={lyricStyle.alignment === option.id}
-                  onClick={() => setLyricStyle((current) => ({ ...current, alignment: option.id }))}
-                  className={cn(
-                    "min-w-0 rounded-xl px-1 py-2 text-xs transition",
-                    lyricStyle.alignment === option.id
-                      ? "btn-neon"
-                      : "text-muted-foreground hover:text-foreground",
-                  )}
-                >
-                  {option.label}
-                </button>
-              ))}
-            </div>
-          </div>
-
-          <div className="mt-4 flex items-center justify-between gap-3">
-            <label htmlFor="lyric-color" className="text-xs font-medium text-muted-foreground">Matn rangi</label>
-            <div className="flex items-center gap-2">
-              <input
-                id="lyric-color"
-                type="color"
-                value={lyricStyle.color ?? previewColors.first}
-                aria-label="Matn rangini tanlash"
-                onChange={(event) =>
-                  setLyricStyle((current) => ({ ...current, color: event.currentTarget.value }))
-                }
-                className="size-9 cursor-pointer rounded-lg border border-border bg-transparent p-1"
-              />
+        <div className="mt-4">
+          <p className="mb-2 text-xs font-medium text-muted-foreground">O‘qilishi</p>
+          <div className="grid grid-cols-3 gap-1 rounded-xl bg-muted/60 p-1">
+            {LYRIC_READABILITY_OPTIONS.map((option) => (
               <button
+                key={option.id}
                 type="button"
-                aria-pressed={lyricStyle.color === null}
-                onClick={() => setLyricStyle((current) => ({ ...current, color: null }))}
+                aria-pressed={lyricStyle.readability === option.id}
+                onClick={() =>
+                  changeSetting(() => setLyricStyle((current) => ({ ...current, readability: option.id })))
+                }
                 className={cn(
-                  "glass-soft rounded-xl px-3 py-2 text-xs transition",
-                  lyricStyle.color === null ? "text-foreground" : "text-muted-foreground hover:text-foreground",
+                  "min-w-0 rounded-lg px-2 py-2 text-xs transition",
+                  lyricStyle.readability === option.id
+                    ? "bg-primary text-primary-foreground"
+                    : "text-muted-foreground hover:text-foreground",
                 )}
               >
-                Mavzu rangi
+                {option.label}
               </button>
-            </div>
+            ))}
           </div>
+        </div>
+      </fieldset>
+    );
+  }
 
-          <div className="mt-4">
-            <p className="mb-2 text-xs font-medium text-muted-foreground">O‘qilishi</p>
-            <div className="glass-soft grid grid-cols-3 gap-1 rounded-2xl p-1">
-              {LYRIC_READABILITY_OPTIONS.map((option) => (
-                <button
-                  key={option.id}
-                  type="button"
-                  aria-pressed={lyricStyle.readability === option.id}
-                  onClick={() => setLyricStyle((current) => ({ ...current, readability: option.id }))}
-                  className={cn(
-                    "min-w-0 rounded-xl px-2 py-2 text-xs transition",
-                    lyricStyle.readability === option.id
-                      ? "btn-neon"
-                      : "text-muted-foreground hover:text-foreground",
-                  )}
-                >
-                  {option.label}
-                </button>
-              ))}
-            </div>
-          </div>
-          <p className="mt-3 text-center text-[11px] text-muted-foreground">
-            Uslubni almashtirsangiz, videoga qo‘llash uchun qayta yarating.
+  function cardsSummary(): string {
+    const enabled = VIDEO_CARD_CONTROLS.filter(({ id }) => videoCards[id].enabled);
+    if (enabled.length === 0) return "O‘chirilgan";
+    return enabled.map(({ id, label }) => `${label} ${videoCards[id].duration.toFixed(1)} s`).join(" · ");
+  }
+
+  const activeStageIndex = Math.max(
+    0,
+    FLOW_STAGES.findIndex((step) => step.id === stage),
+  );
+
+  return (
+    <div ref={flowTop} className="flex flex-col gap-4" data-ready={ready}>
+      <input
+        ref={inputRef}
+        type="file"
+        accept="audio/*,video/*,.mp3,.m4a,.wav,.ogg,.mp4,.mov,.webm"
+        className="sr-only"
+        aria-label="Qo‘shiq yoki video fayl"
+        disabled={busy || !allowed}
+        onChange={(event) => {
+          const file = event.target.files?.[0];
+          event.target.value = "";
+          if (file) void start(file);
+        }}
+      />
+      <nav aria-label="Yaratish bosqichlari" className="grid grid-cols-3 gap-2">
+        {FLOW_STAGES.map((item, index) => {
+          const locked = item.id !== "upload" && !hasProject;
+          const state = index < activeStageIndex ? "done" : index === activeStageIndex ? "active" : "todo";
+          return (
+            <button
+              key={item.id}
+              type="button"
+              disabled={busy || locked}
+              aria-current={state === "active" ? "step" : undefined}
+              onClick={() => goToStage(item.id)}
+              className={cn(
+                "flex min-w-0 flex-col gap-1.5 rounded-xl border px-3 py-2.5 text-left transition disabled:cursor-not-allowed",
+                state === "active"
+                  ? "border-primary bg-primary/10"
+                  : state === "done"
+                    ? "border-border hover:border-foreground/30"
+                    : "border-border opacity-55",
+              )}
+            >
+              <span className="text-[10px] font-medium tracking-wide text-muted-foreground uppercase">
+                {activeStageIndex + 1} / 3
+              </span>
+              <span
+                className={cn(
+                  "truncate text-sm font-semibold",
+                  state === "active" ? "text-foreground" : "text-muted-foreground",
+                )}
+              >
+                {item.label}
+              </span>
+            </button>
+          );
+        })}
+      </nav>
+
+      {stage === "upload" && (
+        <section className="panel flex flex-col gap-4 rounded-2xl p-4">
+          <button
+            type="button"
+            disabled={busy || !allowed}
+            onClick={() => inputRef.current?.click()}
+            className="flex w-full flex-col items-center gap-3 rounded-xl border border-dashed border-border px-4 py-10 text-center transition hover:border-primary/60 hover:bg-accent disabled:cursor-not-allowed disabled:opacity-60"
+          >
+            <span className="grid size-12 place-items-center rounded-xl bg-primary text-primary-foreground">
+              <UploadCloud className="size-6" aria-hidden="true" />
+            </span>
+            <span className="text-base font-semibold">
+              {fileName ? "Boshqa fayl tanlash" : "Qo‘shiq yoki video yuklang"}
+            </span>
+            <span className="max-w-full truncate text-sm text-muted-foreground">
+              {fileName ?? "MP3, M4A, WAV, MP4 — 10 daqiqagacha"}
+            </span>
+          </button>
+          <p className="text-xs text-muted-foreground">
+            Faylni tanlashingiz bilan so‘zlar transkripsiya qilinadi. So‘ng uslub va natija bosqichlari ochiladi.
           </p>
-        </fieldset>
-      </section>
 
-      <section className="glass rounded-3xl p-5">
-        <fieldset disabled={busy || sequencePreviewPlaying}>
-          <legend className="mb-3 text-xs font-medium tracking-wide text-muted-foreground uppercase">
-            Kirish va yakun kartalari
-          </legend>
-          <div className="space-y-3">
-            {VIDEO_CARD_CONTROLS.map(({ id, label }) => {
-              const card = videoCards[id];
-              const textId = `video-card-${id}-text`;
-              const backgroundId = `video-card-${id}-background`;
-              return (
-                <article key={id} className="glass-soft rounded-2xl p-3">
-                  <div className="flex items-center justify-between gap-3">
-                    <h3 className="text-sm font-semibold">{label}</h3>
+          <div className="rounded-xl border border-border p-3">
+            <input
+              ref={backgroundInputRef}
+              type="file"
+              accept="image/*"
+              className="sr-only"
+              aria-label="Video uchun orqa fon rasmi"
+              disabled={busy || !allowed || backgroundLoading}
+              onChange={(event) => {
+                const file = event.target.files?.[0];
+                event.target.value = "";
+                if (file) chooseBackground(file);
+              }}
+            />
+            <div className="flex items-center gap-3">
+              {background && (
+                <div
+                  className="relative grid w-12 shrink-0 place-items-center overflow-hidden rounded-lg border border-border"
+                  style={{
+                    aspectRatio: `${selectedLayout.aspectWidth} / ${selectedLayout.aspectHeight}`,
+                  }}
+                >
+                  <img src={background.url} alt="" className="absolute inset-0 size-full object-cover" />
+                  <span className="absolute inset-0 bg-gradient-to-b from-black/35 via-black/55 to-black/75" />
+                  <span
+                    className="relative line-clamp-3 w-full px-1 font-semibold leading-tight"
+                    style={{
+                      fontFamily: previewFont,
+                      fontSize: `${6 * (lyricStyle.size / 100)}px`,
+                      textAlign: previewAlignment,
+                      ...previewEffect,
+                    }}
+                  >
+                    {previewPieces.length > 0
+                      ? previewPieces.map((piece, index) => (
+                          <span key={index} style={{ color: piece.color }}>{piece.text}</span>
+                        ))
+                      : "lyrics.js"}
+                  </span>
+                </div>
+              )}
+              <div className="min-w-0 flex-1">
+                <p className="text-sm font-medium">Fon rasmi <span className="text-xs font-normal text-muted-foreground">· ixtiyoriy</span></p>
+                <p className="mt-0.5 truncate text-xs text-muted-foreground">
+                  {backgroundLoading ? "Rasm yuklanmoqda…" : background?.fileName ?? "JPG, PNG · 20 MB gacha"}
+                </p>
+                <div className="mt-2 flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    disabled={busy || !allowed || backgroundLoading}
+                    onClick={() => backgroundInputRef.current?.click()}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-border px-3 py-1.5 text-xs font-medium transition hover:bg-accent disabled:opacity-60"
+                  >
+                    <ImagePlus className="size-3.5" aria-hidden="true" />
+                    {background ? "Rasmni almashtirish" : "Rasm tanlash"}
+                  </button>
+                  {background && (
                     <button
                       type="button"
-                      aria-pressed={card.enabled}
-                      aria-label={`${label} ${card.enabled ? "o‘chirish" : "yoqish"}`}
-                      onClick={() => updateVideoCard(id, { enabled: !card.enabled })}
-                      className={cn(
-                        "rounded-xl px-3 py-1.5 text-xs font-medium transition",
-                        card.enabled ? "btn-neon" : "glass-soft text-muted-foreground hover:text-foreground",
-                      )}
+                      disabled={busy}
+                      onClick={removeBackground}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-border px-3 py-1.5 text-xs font-medium transition hover:bg-accent disabled:opacity-60"
                     >
-                      {card.enabled ? "Yoqilgan" : "Qo‘shish"}
+                      <Trash2 className="size-3.5" aria-hidden="true" /> Olib tashlash
                     </button>
-                  </div>
-                  <label htmlFor={textId} className="mt-3 block">
-                    <span className="mb-1 block text-xs text-muted-foreground">Kartadagi matn</span>
-                    <textarea
-                      id={textId}
-                      rows={2}
-                      maxLength={180}
-                      value={card.text}
-                      placeholder={currentProject?.title ?? "Qo‘shiq nomi"}
-                      onChange={(event) => updateVideoCard(id, { text: event.currentTarget.value })}
-                      className="w-full resize-y rounded-xl border border-border bg-background/70 px-3 py-2 text-sm text-foreground outline-none placeholder:text-muted-foreground focus-visible:ring-2 focus-visible:ring-ring"
-                    />
-                  </label>
-                  <div className="mt-3 grid grid-cols-2 gap-3">
-                    <label htmlFor={backgroundId} className="min-w-0">
-                      <span className="mb-1 block text-xs text-muted-foreground">Fon</span>
-                      <select
-                        id={backgroundId}
-                        value={card.background}
-                        onChange={(event) =>
-                          updateVideoCard(id, {
-                            background: event.currentTarget.value as VideoCardBackground,
-                          })
-                        }
-                        className="w-full rounded-xl border border-border bg-background/70 px-2 py-2 text-xs text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                      >
-                        <option value="theme">Joriy tema</option>
-                        <option value="photo" disabled={!background}>Tanlangan rasm</option>
-                      </select>
-                    </label>
-                    <label className="min-w-0">
-                      <span className="mb-1 flex items-center justify-between gap-2 text-xs text-muted-foreground">
-                        <span>Davomiyligi</span>
-                        <span className="font-mono text-foreground">{card.duration.toFixed(1)} s</span>
-                      </span>
-                      <input
-                        type="range"
-                        min={VIDEO_CARD_DURATION_MIN}
-                        max={VIDEO_CARD_DURATION_MAX}
-                        step={0.5}
-                        value={card.duration}
-                        aria-label={`${label} davomiyligi`}
-                        onChange={(event) =>
-                          updateVideoCard(id, { duration: Number(event.currentTarget.value) })
-                        }
-                        className="mt-1 w-full accent-primary"
-                      />
-                    </label>
-                  </div>
-                </article>
-              );
-            })}
-          </div>
-          <div className="mt-4">
-            <label
-              htmlFor="video-card-transition"
-              className="block text-xs text-muted-foreground"
-            >
-              O‘tish uslubi
-            </label>
-            <select
-              id="video-card-transition"
-              value={videoTransition}
-              onChange={(event) =>
-                setVideoTransition(event.currentTarget.value as VideoCardTransition)
-              }
-              className="mt-2 w-full rounded-xl border border-border bg-background/70 px-3 py-2 text-sm text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring"
-            >
-              <option value="cut">Keskin almashish</option>
-              <option value="fade">Fade</option>
-            </select>
-          </div>
-          <div className="mt-4 border-t border-border pt-4">
-            <label
-              htmlFor="video-card-preset-name"
-              className="block text-xs text-muted-foreground"
-            >
-              Saqlash uchun preset nomi
-            </label>
-            <div className="mt-2 flex gap-2">
-              <input
-                id="video-card-preset-name"
-                type="text"
-                maxLength={40}
-                value={videoCardPresetName}
-                onChange={(event) => {
-                  setVideoCardPresetName(event.currentTarget.value);
-                  setVideoCardPresetMessage(null);
-                }}
-                placeholder="Masalan, Bayramona"
-                className="min-w-0 flex-1 rounded-xl border border-border bg-background/70 px-3 py-2 text-sm text-foreground outline-none placeholder:text-muted-foreground focus-visible:ring-2 focus-visible:ring-ring"
-              />
-              <button
-                type="button"
-                disabled={!videoCardPresetName.trim()}
-                onClick={saveVideoCardPreset}
-                className="btn-neon shrink-0 rounded-xl px-3 py-2 text-xs font-medium disabled:cursor-not-allowed disabled:opacity-50"
-              >
-                Presetni saqlash
-              </button>
-            </div>
-            <label
-              htmlFor="video-card-preset-select"
-              className="mt-3 block text-xs text-muted-foreground"
-            >
-              Saqlangan presetlar
-            </label>
-            <div className="mt-2 grid grid-cols-[minmax(0,1fr)_auto] gap-2">
-              <select
-                id="video-card-preset-select"
-                value={selectedVideoCardPresetId}
-                onChange={(event) => {
-                  setSelectedVideoCardPresetId(event.currentTarget.value);
-                  setVideoCardPresetMessage(null);
-                }}
-                className="min-w-0 rounded-xl border border-border bg-background/70 px-2 py-2 text-xs text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring"
-              >
-                <option value="">Preset tanlang</option>
-                {videoCardPresets.map((preset) => (
-                  <option key={preset.id} value={preset.id}>{preset.name}</option>
-                ))}
-              </select>
-              <button
-                type="button"
-                disabled={!selectedVideoCardPresetId}
-                onClick={applyVideoCardPreset}
-                className="glass-soft rounded-xl px-3 py-2 text-xs font-medium text-foreground transition hover:bg-accent disabled:cursor-not-allowed disabled:opacity-50"
-              >
-                Qo‘llash
-              </button>
-            </div>
-            {videoCardPresetMessage && (
-              <p className="mt-2 text-xs text-muted-foreground" role="status" aria-live="polite">
-                {videoCardPresetMessage}
-              </p>
-            )}
-          </div>
-        </fieldset>
-
-        {hasVideoCards && (
-          <div className="glass-soft mt-4 rounded-2xl p-3">
-            <div className="flex items-center justify-between gap-3">
-              <div className="min-w-0">
-                <p className="text-sm font-semibold">Ketma-ket ko‘rinish</p>
-                <p className="mt-0.5 truncate text-xs text-muted-foreground">
-                  {sequenceLabel} · {videoTransition === "fade" ? "Fade" : "Keskin"} ·{" "}
-                  {formatTime(sequencePosition.time)}
-                </p>
+                  )}
+                </div>
               </div>
+            </div>
+            {backgroundError && <p role="alert" className="mt-2 text-sm text-destructive">{backgroundError}</p>}
+          </div>
+
+          {hasProject && !busy && (
+            <button
+              type="button"
+              onClick={() => goToStage("style")}
+              className="btn-primary w-full rounded-xl px-4 py-3 text-sm font-semibold"
+            >
+              Uslubni tanlashga o‘tish
+            </button>
+          )}
+        </section>
+      )}
+
+      {stage === "style" && hasProject && currentProject && (
+        <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)] lg:items-start">
+          <section className="panel rounded-2xl p-4 lg:sticky lg:top-4">
+            <div className="mb-3 flex items-center justify-between gap-3">
+              <p className="truncate text-sm font-medium">{fileName ?? currentProject.title}</p>
               <button
                 type="button"
-                disabled={busy || !currentProject || sequenceDuration <= 0}
-                aria-label={sequencePreviewPlaying ? "Ko‘rinishni to‘xtatish" : "Ketma-ket ko‘rish"}
-                onClick={toggleSequencePreview}
-                className="btn-neon grid size-10 shrink-0 place-items-center rounded-xl disabled:cursor-not-allowed disabled:opacity-50"
+                disabled={busy}
+                onClick={() => {
+                  if (result) startNewSong();
+                  else inputRef.current?.click();
+                }}
+                className="shrink-0 text-xs text-muted-foreground underline underline-offset-4 disabled:opacity-50"
               >
-                {sequencePreviewPlaying ? (
-                  <Pause className="size-4" aria-hidden="true" />
-                ) : (
-                  <Play className="size-4" aria-hidden="true" />
-                )}
+                Boshqa fayl
               </button>
             </div>
             <div
-              className="relative mx-auto mt-3 grid max-w-full place-items-center overflow-hidden rounded-2xl border border-white/10 px-3 py-4"
+              className="relative mx-auto grid max-w-full place-items-center overflow-hidden rounded-xl border border-border"
               style={{
                 aspectRatio: `${selectedLayout.aspectWidth} / ${selectedLayout.aspectHeight}`,
-                width: `${176 * selectedLayout.aspectWidth / selectedLayout.aspectHeight}px`,
-                height: "176px",
+                width: "100%",
+                maxWidth: frame.maxWidth,
                 backgroundColor: previewTheme.background,
               }}
-              role="img"
-              aria-label={`${sequenceLabel} oldindan ko‘rinishi`}
             >
               {sequenceBackground && (
                 <img src={sequenceBackground.url} alt="" className="absolute inset-0 size-full object-cover" />
@@ -1384,7 +1581,7 @@ export function Studio({ status }: { status: StudioStatus }) {
                   className="relative z-10 line-clamp-3 w-full max-w-[88%] font-bold leading-tight"
                   style={{
                     fontFamily: previewFont,
-                    fontSize: `${Math.max(12, 22 * (lyricStyle.size / 100))}px`,
+                    fontSize: `${Math.max(12, 24 * (lyricStyle.size / 100))}px`,
                     textAlign: previewAlignment,
                     ...previewEffect,
                   }}
@@ -1400,12 +1597,12 @@ export function Studio({ status }: { status: StudioStatus }) {
                   className="relative z-10 line-clamp-5 w-full max-w-[88%] whitespace-pre-line break-words text-center font-bold leading-tight"
                   style={{
                     fontFamily: previewFont,
-                    fontSize: `${Math.max(12, 22 * (lyricStyle.size / 100))}px`,
+                    fontSize: `${Math.max(12, 24 * (lyricStyle.size / 100))}px`,
                     color: previewTheme.text,
                     ...previewEffect,
                   }}
                 >
-                  {sequencePosition.card.text.trim() || currentProject?.title || "Qo‘shiq nomi"}
+                  {sequencePosition.card.text.trim() || currentProject.title || "Qo‘shiq nomi"}
                 </p>
               )}
               {sequenceFadeOpacity > 0 && (
@@ -1416,232 +1613,244 @@ export function Studio({ status }: { status: StudioStatus }) {
                 />
               )}
             </div>
+
+            {hasVideoCards && (
+              <div className="mt-3 rounded-xl border border-border p-3">
+                <div className="flex items-center justify-between gap-3">
+                  <p className="text-xs text-muted-foreground">
+                    {sequenceLabel} · {videoTransition === "fade" ? "Fade" : "Keskin"} ·{" "}
+                    {formatTime(sequencePosition.time)}
+                  </p>
+                  <button
+                    type="button"
+                    disabled={busy || sequenceDuration <= 0 || !hasProject}
+                    aria-label={sequencePreviewPlaying ? "Ko‘rinishni to‘xtatish" : "Ketma-ket ko‘rish"}
+                    onClick={toggleSequencePreview}
+                    className="btn-primary grid size-9 shrink-0 place-items-center rounded-lg disabled:cursor-not-allowed disabled:opacity-50"
+                  >
+                    {sequencePreviewPlaying ? (
+                      <Pause className="size-4" aria-hidden="true" />
+                    ) : (
+                      <Play className="size-4" aria-hidden="true" />
+                    )}
+                  </button>
+                </div>
+                <div className="mt-2 flex items-center justify-between font-mono text-[10px] text-muted-foreground">
+                  <span>{formatTime(sequencePreviewTime)}</span>
+                  <span>{formatTime(sequenceDuration)}</span>
+                </div>
+                <input
+                  type="range"
+                  min={0}
+                  max={sequenceDuration}
+                  step={0.05}
+                  value={Math.min(sequencePreviewTime, sequenceDuration)}
+                  disabled={busy || sequenceDuration <= 0 || sequencePreviewPlaying}
+                  aria-label="Video ketma-ketligini ko‘rish"
+                  onChange={(event) => seekSequencePreview(Number(event.currentTarget.value))}
+                  className="mt-1 w-full accent-primary"
+                />
+              </div>
+            )}
+
             <div className="mt-3 flex items-center justify-between font-mono text-[10px] text-muted-foreground">
-              <span>{formatTime(sequencePreviewTime)}</span>
-              <span>{formatTime(sequenceDuration)}</span>
+              <span>{formatTime(previewTime)}</span>
+              <span>{duration > 0 ? formatTime(duration) : ""}</span>
+            </div>
+            <div className="relative mt-1 h-2 rounded-full bg-muted" aria-hidden="true">
+              <span
+                className="absolute inset-y-0 left-0 rounded-full bg-primary/40"
+                style={{ width: `${previewPosition}%` }}
+              />
+              {lines.map((line, index) => (
+                <span
+                  key={index}
+                  className="absolute inset-y-0 w-px bg-foreground/40"
+                  style={{ left: `${duration > 0 ? (line.start / duration) * 100 : 0}%` }}
+                />
+              ))}
+              <span
+                className="absolute -top-1 h-4 w-0.5 rounded-full bg-primary"
+                style={{ left: `${previewPosition}%` }}
+              />
             </div>
             <input
               type="range"
               min={0}
-              max={sequenceDuration}
-              step={0.05}
-              value={Math.min(sequencePreviewTime, sequenceDuration)}
-              disabled={busy || sequenceDuration <= 0 || sequencePreviewPlaying}
-              aria-label="Video ketma-ketligini ko‘rish"
-              onChange={(event) => seekSequencePreview(Number(event.currentTarget.value))}
+              max={duration}
+              step={0.01}
+              value={Math.min(previewTime, duration)}
+              disabled={busy}
+              aria-label="Audio vaqt jadvali"
+              onChange={(event) => seekPreview(Number(event.currentTarget.value))}
               className="mt-1 w-full accent-primary"
             />
-          </div>
-        )}
-      </section>
-
-      {lines.length > 0 && currentProject && (
-        <section className="glass rounded-3xl p-5">
-          <div className="flex items-start justify-between gap-3">
-            <div>
-              <h2 className="text-base font-semibold">Matn vaqtlarini sozlash</h2>
-              <p className="mt-1 text-xs text-muted-foreground">
-                Avtomatik aniqlangan vaqtlar boshlang‘ich holatda. Har bir satrni audio bilan tekshirib suring.
-              </p>
-            </div>
-            <span className="shrink-0 rounded-full border border-border px-2.5 py-1 text-[10px] text-muted-foreground">
-              {timingEdited ? "Tahrirlangan" : "Avtomatik"}
-            </span>
-          </div>
-
-          <audio
-            ref={audioRef}
-            src={sourceUrl.current ?? undefined}
-            controls
-            preload="metadata"
-            aria-label="Qo‘shiqni tinglash"
-            className="mt-4 w-full"
-            onTimeUpdate={(event) => setPreviewTime(event.currentTarget.currentTime)}
-            onSeeked={(event) => setPreviewTime(event.currentTarget.currentTime)}
-          />
-          <div className="mt-3 flex items-center justify-between font-mono text-[11px] text-muted-foreground">
-            <span>{formatTime(previewTime)}</span>
-            <span>{formatTime(duration)}</span>
-          </div>
-          <div className="relative mt-2 h-3 rounded-full bg-muted" aria-hidden="true">
-            <span
-              className="absolute inset-y-0 left-0 rounded-full bg-primary/25"
-              style={{ width: `${previewPosition}%` }}
+            <audio
+              ref={audioRef}
+              src={sourceUrl.current ?? undefined}
+              controls
+              preload="metadata"
+              aria-label="Qo‘shiqni tinglash"
+              className="mt-2 w-full"
+              onTimeUpdate={(event) => setPreviewTime(event.currentTarget.currentTime)}
+              onSeeked={(event) => setPreviewTime(event.currentTarget.currentTime)}
             />
-            {lines.map((line, index) => (
-              <span
-                key={index}
-                className="absolute inset-y-0 w-px bg-foreground/45"
-                style={{ left: `${duration > 0 ? (line.start / duration) * 100 : 0}%` }}
-              />
-            ))}
-            <span
-              className="absolute -top-1 h-5 w-0.5 rounded-full bg-primary shadow-[0_0_8px_var(--glow)]"
-              style={{ left: `${previewPosition}%` }}
-            />
-          </div>
-          <input
-            type="range"
-            min={0}
-            max={duration}
-            step={0.01}
-            value={Math.min(previewTime, duration)}
-            disabled={busy}
-            aria-label="Audio vaqt jadvali"
-            onChange={(event) => seekPreview(Number(event.currentTarget.value))}
-            className="mt-1 w-full accent-primary"
-          />
+          </section>
 
-          <fieldset className="glass-soft mt-4 rounded-2xl p-3" disabled={busy}>
-            <legend className="px-1 text-sm font-semibold">
-              Qo‘shiq tovushining boshlanishi va yakuni
-            </legend>
-            <div className="mt-2 grid grid-cols-2 gap-3">
-              <label htmlFor="song-fade-in" className="min-w-0">
-                <span className="mb-1 flex items-center justify-between gap-2 text-xs text-muted-foreground">
-                  <span>Yumshoq boshlanish</span>
-                  <span className="shrink-0 font-mono text-foreground">
-                    {audioFadeInDuration.toFixed(1)} s
-                  </span>
-                </span>
-                <input
-                  id="song-fade-in"
-                  type="range"
-                  min={0}
-                  max={AUDIO_FADE_DURATION_MAX}
-                  step={0.1}
-                  value={audioFadeInDuration}
-                  aria-label="Qo‘shiq fade-in davomiyligi"
-                  onChange={(event) => setAudioFadeInDuration(Number(event.currentTarget.value))}
-                  className="w-full accent-primary"
-                />
-              </label>
-              <label htmlFor="song-fade-out" className="min-w-0">
-                <span className="mb-1 flex items-center justify-between gap-2 text-xs text-muted-foreground">
-                  <span>Yumshoq yakunlanish</span>
-                  <span className="shrink-0 font-mono text-foreground">
-                    {audioFadeOutDuration.toFixed(1)} s
-                  </span>
-                </span>
-                <input
-                  id="song-fade-out"
-                  type="range"
-                  min={0}
-                  max={AUDIO_FADE_DURATION_MAX}
-                  step={0.1}
-                  value={audioFadeOutDuration}
-                  aria-label="Qo‘shiq fade-out davomiyligi"
-                  onChange={(event) => setAudioFadeOutDuration(Number(event.currentTarget.value))}
-                  className="w-full accent-primary"
-                />
-              </label>
-            </div>
-            <p className="mt-2 text-[11px] text-muted-foreground">
-              Ovoz tinglash va eksport paytida eshitiladi; kartalar orasidagi sukunat o‘zgarmaydi.
-            </p>
-          </fieldset>
-
-          <div className="glass-soft mt-3 rounded-2xl p-3">
-            <p className="text-[10px] font-medium text-muted-foreground">
-              Sinxron ko‘rinish · satr {activeLineIndex + 1}
-            </p>
-            <p className="mt-1 min-h-5 overflow-hidden font-mono text-xs text-foreground" aria-live="off">
-              {previewText || "…"}
-            </p>
-          </div>
-
-          <div className="mt-4 max-h-[28rem] space-y-2 overflow-y-auto pr-1">
-            {lines.map((line, index) => {
-              const minimum = lines[index - 1]?.start ?? 0;
-              const maximum = lines[index + 1]?.start ?? duration;
-              const active = index === activeLineIndex;
-              return (
-                <article
-                  key={index}
-                  className={cn(
-                    "glass-soft rounded-2xl p-3 transition-colors",
-                    active && "border-primary/50 bg-primary/5",
-                  )}
-                >
-                  <div className="grid grid-cols-[minmax(0,1fr)_6.25rem_2.5rem] items-center gap-2">
-                    <div className="min-w-0">
-                      <p className="text-[10px] text-muted-foreground">Satr {index + 1}</p>
-                      <p className="truncate font-mono text-xs" title={lineText(line)}>{lineText(line)}</p>
-                    </div>
-                    <label className="min-w-0">
-                      <span className="block text-[9px] text-muted-foreground">Boshlanish (s)</span>
-                      <input
-                        type="number"
-                        min={minimum}
-                        max={maximum}
-                        step={0.01}
-                        value={line.start.toFixed(2)}
-                        disabled={busy}
-                        aria-label={`Satr ${index + 1} boshlanish vaqti, soniya`}
-                        onChange={(event) => {
-                          const value = event.currentTarget.valueAsNumber;
-                          if (Number.isFinite(value)) updateLineStart(index, value);
-                        }}
-                        className="mt-1 w-full rounded-lg border border-border bg-background/70 px-2 py-1.5 font-mono text-xs text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                      />
-                    </label>
-                    <button
-                      type="button"
-                      disabled={busy}
-                      aria-label={`Satr ${index + 1} dan tinglash`}
-                      onClick={() => {
-                        const audio = audioRef.current;
-                        if (!audio) return;
-                        seekPreview(line.start);
-                        void audio.play().catch(() => undefined);
-                      }}
-                      className="glass-soft grid size-10 place-items-center rounded-xl text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-40"
-                    >
-                      <Play className="size-4" aria-hidden="true" />
-                    </button>
+          <div className="flex flex-col gap-4">
+            <section className="panel rounded-2xl p-4">
+              <div className="grid gap-3">
+                <fieldset disabled={busy}>
+                  <legend className="mb-2 text-xs font-medium text-muted-foreground">Format</legend>
+                  <div className="grid grid-cols-3 gap-1 rounded-xl bg-muted/60 p-1">
+                    {EXPORT_LAYOUTS.map((preset) => {
+                      const active = layout === preset.id;
+                      return (
+                        <button
+                          key={preset.id}
+                          type="button"
+                          aria-pressed={active}
+                          onClick={() => changeSetting(() => setLayout(preset.id))}
+                          className={cn(
+                            "flex min-w-0 items-center justify-center gap-1.5 rounded-lg px-1 py-2 text-center transition",
+                            active
+                              ? "bg-primary text-primary-foreground"
+                              : "text-muted-foreground hover:text-foreground",
+                          )}
+                        >
+                          <span
+                            className="block h-4 rounded-sm border border-current/70"
+                            style={{ aspectRatio: `${preset.aspectWidth} / ${preset.aspectHeight}` }}
+                          />
+                          <span className="truncate text-xs font-semibold">{preset.label}</span>
+                        </button>
+                      );
+                    })}
                   </div>
-                  <input
-                    type="range"
-                    min={0}
-                    max={duration}
-                    step={0.01}
-                    value={Math.min(line.start, duration)}
-                    disabled={busy}
-                    aria-label={`Satr ${index + 1} vaqt jadvalidagi boshlanishi`}
-                    onChange={(event) => updateLineStart(index, Number(event.currentTarget.value))}
-                    className="mt-3 w-full accent-primary"
-                  />
-                  <p className="mt-1 text-right font-mono text-[9px] text-muted-foreground">
-                    {formatTime(minimum)} – {formatTime(maximum)}
-                  </p>
-                </article>
-              );
-            })}
-          </div>
+                </fieldset>
 
-          {(!result || resultNeedsRender) && phase.kind !== "error" && (
-            <div className="mt-4">
-              <button
-                type="button"
-                disabled={busy}
-                onClick={() => currentProject && void render(currentProject, quality, theme)}
-                className="btn-neon flex w-full items-center justify-center gap-2 rounded-2xl px-4 py-3.5 text-sm font-semibold disabled:cursor-not-allowed disabled:opacity-60"
-              >
-                <RefreshCw className="size-4" aria-hidden="true" />
-                {result ? "O‘zgarishlarni qo‘llab qayta yaratish" : "Video yaratish"}
-              </button>
-              <p className="mt-2 text-center text-[11px] text-muted-foreground">
-                Tahrirlangan satr boshlanishlari eksportdagi animatsiya sinxronligini belgilaydi.
+                <fieldset disabled={busy}>
+                  <legend className="mb-2 text-xs font-medium text-muted-foreground">Sifat</legend>
+                  <div className="grid grid-cols-3 gap-1 rounded-xl bg-muted/60 p-1">
+                    {QUALITY_PRESETS.map((preset) => (
+                      <button
+                        key={preset.id}
+                        type="button"
+                        aria-pressed={quality === preset.id}
+                        onClick={() => changeSetting(() => setQuality(preset.id))}
+                        className={cn(
+                          "min-w-0 rounded-lg px-2 py-2 text-center text-xs font-semibold transition",
+                          quality === preset.id
+                            ? "bg-primary text-primary-foreground"
+                            : "text-muted-foreground hover:text-foreground",
+                        )}
+                      >
+                        {preset.label}
+                      </button>
+                    ))}
+                  </div>
+                  <p className="mt-1.5 text-[11px] text-muted-foreground">{getQuality(quality).hint}</p>
+                </fieldset>
+
+                <fieldset disabled={busy}>
+                  <legend className="mb-2 text-xs font-medium text-muted-foreground">Tema</legend>
+                  <div className="flex flex-wrap gap-2">
+                    {VIDEO_THEMES.map((item) => (
+                      <button
+                        key={item.id}
+                        type="button"
+                        title={item.name}
+                        aria-label={item.name}
+                        aria-pressed={theme === item.id}
+                        onClick={() => changeSetting(() => setTheme(item.id))}
+                        className={cn(
+                          "grid size-8 place-items-center rounded-full border-2 transition",
+                          theme === item.id ? "border-primary" : "border-transparent hover:border-border",
+                        )}
+                      >
+                        <span
+                          className="size-5 rounded-full"
+                          style={{ background: item.accent }}
+                        />
+                      </button>
+                    ))}
+                  </div>
+                  <p className="mt-2 text-xs text-muted-foreground">
+                    <span className="font-medium text-foreground">{previewTheme.name}</span> · 20 ta tema
+                  </p>
+                </fieldset>
+              </div>
+            </section>
+
+            <section
+              id="qoshimcha-sozlamalar"
+              className="panel rounded-2xl px-4 py-3"
+              aria-label="Qo‘shimcha sozlamalar"
+            >
+              <p className="text-xs font-medium tracking-wide text-muted-foreground uppercase">
+                Qo‘shimcha sozlamalar
               </p>
-            </div>
-          )}
-        </section>
+              <div className="mt-1 divide-y divide-border">
+                {extraSections.filter((section) => section.ready || hasProject).map((section) => {
+                  const open = showItem(section.id);
+                  return (
+                    <div key={section.id} className="py-1">
+                      <button
+                        type="button"
+                        aria-expanded={open}
+                        onClick={() => setOpenSection(open ? null : section.id)}
+                        className="flex w-full items-center justify-between gap-3 py-3 text-left text-sm font-medium"
+                      >
+                        <span className="min-w-0">
+                          <span className="block">{section.label}</span>
+                          <span className="block truncate text-xs font-normal text-muted-foreground">
+                            {section.summary}
+                          </span>
+                        </span>
+                        <ChevronDown
+                          className={cn("size-4 shrink-0 text-muted-foreground transition-transform", open && "rotate-180")}
+                          aria-hidden="true"
+                        />
+                      </button>
+                      {open && <div className="pb-4">{section.render()}</div>}
+                    </div>
+                  );
+                })}
+              </div>
+            </section>
+
+            {phase.kind !== "error" && (
+              <section className="panel sticky bottom-3 z-20 rounded-2xl p-3">
+                {result && resultNeedsRender && (
+                  <p role="status" aria-live="polite" className="mb-2 text-center text-xs text-muted-foreground">
+                    Sozlamalar o‘zgardi. Qayta yaratish kerak.
+                  </p>
+                )}
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => {
+                    if (currentProject) void render(currentProject, quality, theme);
+                  }}
+                  className="btn-primary flex w-full items-center justify-center gap-2 rounded-xl px-4 py-3.5 text-sm font-semibold disabled:cursor-not-allowed disabled:opacity-60"
+                >
+                  {busy ? (
+                    <Loader2 className="size-4 animate-spin" aria-hidden="true" />
+                  ) : (
+                    <RefreshCw className="size-4" aria-hidden="true" />
+                  )}
+                  {busy ? "Video yaratilmoqda…" : result ? "Qayta yaratish" : "Videoni yaratish"}
+                </button>
+              </section>
+            )}
+          </div>
+        </div>
       )}
 
-      {stepIndex >= 0 && (
-        <section className="glass rounded-3xl p-5" aria-live="polite">
+      {stage === "upload" && stepIndex >= 0 && (phase.kind === "working" || phase.kind === "error") && (
+        <section className="panel rounded-2xl p-4" aria-live="polite">
           <ol className="flex flex-col gap-3">
-            {STEPS.map((step, index) => {
+            {STEPS.slice(0, 2).map((step, index) => {
               const failed = phase.kind === "error" && index === stepIndex;
               const active = phase.kind === "working" && index === stepIndex;
               const done = index < stepIndex;
@@ -1669,36 +1878,54 @@ export function Studio({ status }: { status: StudioStatus }) {
                   <span className={cn("truncate text-sm", active || failed ? "font-medium" : "text-muted-foreground")}>
                     {step.label}
                   </span>
-                  {active && step.id === "render" && phase.kind === "working" && (
-                    <span className="font-mono text-xs text-muted-foreground">{Math.round(phase.progress * 100)}%</span>
-                  )}
                 </li>
               );
             })}
           </ol>
-          {phase.kind === "working" && phase.step === "render" && (
-            <div
-              className="mt-4 h-1.5 overflow-hidden rounded-full bg-muted"
-              role="progressbar"
-              aria-label="Video tayyorlanishi"
-              aria-valuemin={0}
-              aria-valuemax={100}
-              aria-valuenow={Math.round(phase.progress * 100)}
-            >
-              <div className="btn-neon h-full rounded-full" style={{ width: `${phase.progress * 100}%` }} />
-            </div>
-          )}
           {phase.kind === "error" && (
-            <div role="alert" className="mt-4 rounded-2xl border border-destructive/40 bg-destructive/10 p-4">
+            <div role="alert" className="mt-4 rounded-xl border border-destructive/40 bg-destructive/10 p-4">
               <p className="text-sm font-medium">{phase.message}</p>
               {phase.detail && (
                 <p className="mt-2 font-mono text-xs break-words text-muted-foreground">Tafsilot: {phase.detail}</p>
               )}
-              {phase.step === "render" && project.current && (
+            </div>
+          )}
+        </section>
+      )}
+
+      {stage === "result" && !result && (phase.kind === "working" || phase.kind === "error") && (
+        <section className="panel rounded-2xl p-4" aria-live="polite">
+          {phase.kind === "working" && (
+            <div>
+              <p className="text-sm font-medium">Video yaratilmoqda…</p>
+              <div
+                className="mt-3 h-1.5 overflow-hidden rounded-full bg-muted"
+                role="progressbar"
+                aria-label="Video tayyorlanishi"
+                aria-valuemin={0}
+                aria-valuemax={100}
+                aria-valuenow={Math.round(phase.progress * 100)}
+              >
+                <div className="h-full rounded-full bg-primary" style={{ width: `${phase.progress * 100}%` }} />
+              </div>
+              <p className="mt-2 text-right font-mono text-xs text-muted-foreground">
+                {Math.round(phase.progress * 100)}%
+              </p>
+            </div>
+          )}
+          {phase.kind === "error" && (
+            <div role="alert">
+              <p className="text-sm font-medium">{phase.message}</p>
+              {phase.detail && (
+                <p className="mt-2 font-mono text-xs break-words text-muted-foreground">Tafsilot: {phase.detail}</p>
+              )}
+              {project.current && (
                 <button
                   type="button"
-                  onClick={() => project.current && void render(project.current, quality, theme)}
-                  className="glass-soft mt-3 inline-flex items-center gap-2 rounded-xl px-3 py-2 text-sm font-medium"
+                  onClick={() => {
+                    if (project.current) void render(project.current, quality, theme);
+                  }}
+                  className="mt-3 inline-flex items-center gap-2 rounded-lg border border-border px-3 py-2 text-sm font-medium"
                 >
                   <RefreshCw className="size-4" aria-hidden="true" /> Qayta urinish
                 </button>
@@ -1708,30 +1935,76 @@ export function Studio({ status }: { status: StudioStatus }) {
         </section>
       )}
 
-      {result && resultDimensions && (
-        <section ref={resultRef} className="glass rounded-3xl p-4">
-          <div className="grid grid-cols-[auto_minmax(0,1fr)] items-center gap-4">
+      {stage === "result" && result && resultDimensions && (
+        <section className="panel rounded-2xl p-4">
+          <div className="flex items-center justify-between gap-3">
+            <p className="text-sm font-semibold">Natija</p>
+            <span className="rounded-full bg-success/15 px-2.5 py-0.5 text-xs font-medium text-success">Tayyor</span>
+          </div>
+          <div
+            className="mx-auto mt-3 grid max-w-full place-items-center overflow-hidden rounded-xl border border-border bg-background"
+            style={{
+              aspectRatio: `${resultDimensions.width} / ${resultDimensions.height}`,
+              width: "100%",
+              maxWidth: previewFrame(
+                EXPORT_LAYOUTS.find((preset) => preset.id === result.layout) ?? selectedLayout,
+              ).maxWidth,
+            }}
+          >
             <video
               src={result.url}
               controls
               playsInline
               preload="metadata"
               aria-label="Tayyor video"
-              className="w-28 shrink-0 rounded-2xl border bg-background object-contain"
-              style={{ aspectRatio: `${resultDimensions.width} / ${resultDimensions.height}` }}
+              className="size-full object-contain"
             />
-            <div className="min-w-0">
-              <p className="text-xs font-medium tracking-wide text-success uppercase">Tayyor</p>
-              <p className="mt-1 truncate text-sm font-semibold">{result.fileName}</p>
-              <p className="mt-1 font-mono text-xs text-muted-foreground">
-                {resultDimensions.width}×{resultDimensions.height} · {result.sizeMb} MB
-              </p>
-            </div>
           </div>
+          <p className="mt-3 truncate text-sm font-semibold">{result.fileName}</p>
+          <p className="mt-0.5 font-mono text-xs text-muted-foreground">
+            {resultDimensions.width}×{resultDimensions.height} · {result.sizeMb} MB
+          </p>
+          {resultNeedsRender && !busy && (
+            <div className="mt-3 rounded-xl border border-border p-3" role="status" aria-live="polite">
+              <p className="text-xs text-muted-foreground">
+                Sozlamalar o‘zgardi. Natijani yangilash uchun qayta yarating.
+              </p>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => {
+                  if (currentProject) void render(currentProject, quality, theme);
+                }}
+                className="btn-primary mt-2 flex w-full items-center justify-center gap-2 rounded-lg px-4 py-2.5 text-sm font-semibold disabled:opacity-60"
+              >
+                <RefreshCw className="size-4" aria-hidden="true" /> Qayta yaratish
+              </button>
+            </div>
+          )}
+          {phase.kind === "working" && phase.step === "render" && (
+            <div
+              className="mt-3 h-1.5 overflow-hidden rounded-full bg-muted"
+              role="progressbar"
+              aria-label="Video qayta tayyorlanishi"
+              aria-valuemin={0}
+              aria-valuemax={100}
+              aria-valuenow={Math.round(phase.progress * 100)}
+            >
+              <div className="h-full rounded-full bg-primary" style={{ width: `${phase.progress * 100}%` }} />
+            </div>
+          )}
+          {phase.kind === "error" && phase.step === "render" && (
+            <div role="alert" className="mt-3 rounded-xl border border-destructive/40 bg-destructive/10 p-3">
+              <p className="text-sm font-medium">{phase.message}</p>
+              {phase.detail && (
+                <p className="mt-1 font-mono text-xs break-words text-muted-foreground">Tafsilot: {phase.detail}</p>
+              )}
+            </div>
+          )}
           <a
             href={result.url}
             download={result.fileName}
-            className="btn-neon mt-4 flex w-full items-center justify-center gap-2 rounded-2xl px-4 py-3.5 text-base font-semibold"
+            className="btn-primary mt-4 flex w-full items-center justify-center gap-2 rounded-xl px-4 py-3.5 text-base font-semibold"
           >
             <Download className="size-5" aria-hidden="true" /> MP4 yuklab olish
           </a>
@@ -1740,45 +2013,80 @@ export function Studio({ status }: { status: StudioStatus }) {
               ? "Tayyor video bot chatiga avtomatik yuboriladi; yuborish holati quyida ko‘rinadi."
               : "Video siz yuklagan musiqa bilan birga saqlanadi."}
           </p>
-          <a
-            href={sourceUrl.current ?? undefined}
-            download={result.sourceFileName}
-            className="glass-soft mt-3 flex w-full items-center justify-center gap-2 rounded-2xl px-4 py-3 text-sm font-medium"
-          >
-            <Download className="size-4" aria-hidden="true" /> Asl audio faylni yuklab olish
-          </a>
-          <p className="mt-2 text-center text-xs text-muted-foreground">Audio asl formatida saqlanadi (MP3 yuklagan bo‘lsangiz, MP3 bo‘lib qoladi).</p>
-          {initData && (
-            <div className="mt-3" aria-live="polite">
+          <div className="mt-3 grid grid-cols-2 gap-2">
+            <a
+              href={sourceUrl.current ?? undefined}
+              download={result.sourceFileName}
+              className="flex min-w-0 items-center justify-center gap-2 rounded-xl border border-border px-3 py-2.5 text-xs font-medium transition hover:bg-accent"
+            >
+              <Download className="size-3.5 shrink-0" aria-hidden="true" /> <span className="truncate">Asl audio</span>
+            </a>
+            {initData ? (
               <button
                 type="button"
                 disabled={bot.kind === "sending"}
                 onClick={() => void sendToBot(result, initData)}
-                className="glass-soft flex w-full items-center justify-center gap-2 rounded-2xl px-4 py-3 text-sm font-medium disabled:opacity-60"
+                className="flex min-w-0 items-center justify-center gap-2 rounded-xl border border-border px-3 py-2.5 text-xs font-medium transition hover:bg-accent disabled:opacity-60"
               >
                 {bot.kind === "sending" ? (
-                  <Loader2 className="size-4 animate-spin" aria-hidden="true" />
+                  <Loader2 className="size-3.5 shrink-0 animate-spin" aria-hidden="true" />
                 ) : bot.kind === "sent" ? (
-                  <Check className="size-4 text-success" aria-hidden="true" />
+                  <Check className="size-3.5 shrink-0 text-success" aria-hidden="true" />
                 ) : (
-                  <Send className="size-4" aria-hidden="true" />
+                  <Send className="size-3.5 shrink-0" aria-hidden="true" />
                 )}
-                {bot.kind === "sending"
-                  ? "Botga yuborilmoqda…"
-                  : bot.kind === "sent"
-                    ? "Bot chatga yubordi — yana yuborish"
-                    : "Telegram botga yuborish"}
+                <span className="truncate">
+                  {bot.kind === "sending"
+                    ? "Yuborilmoqda…"
+                    : bot.kind === "sent"
+                      ? "Yana yuborish"
+                      : "Telegramga yuborish"}
+                </span>
               </button>
-              {bot.kind === "error" && (
-                <p role="alert" className="mt-2 text-xs text-destructive">
-                  {bot.message}
-                  {bot.detail && <span className="block font-mono text-muted-foreground">Tafsilot: {bot.detail}</span>}
-                </p>
-              )}
-            </div>
+            ) : (
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => goToStage("style")}
+                className="flex min-w-0 items-center justify-center gap-2 rounded-xl border border-border px-3 py-2.5 text-xs font-medium transition hover:bg-accent disabled:opacity-60"
+              >
+                <RefreshCw className="size-3.5 shrink-0" aria-hidden="true" /> <span className="truncate">Sozlamalar</span>
+              </button>
+            )}
+          </div>
+          {initData && bot.kind === "error" && (
+            <p role="alert" className="mt-2 text-xs text-destructive">
+              {bot.message}
+              {bot.detail && <span className="block font-mono text-muted-foreground">Tafsilot: {bot.detail}</span>}
+            </p>
           )}
+          <button
+            type="button"
+            disabled={busy}
+            onClick={startNewSong}
+            className="mt-3 w-full rounded-xl px-4 py-2.5 text-sm font-medium text-muted-foreground transition hover:text-foreground disabled:opacity-60"
+          >
+            Yangi qo‘shiq
+          </button>
         </section>
       )}
+
+      {stage === "result" && !result && !busy && phase.kind !== "error" && (
+        <section className="panel rounded-2xl p-6 text-center">
+          <p className="text-sm font-semibold">Hali video yaratilmagan</p>
+          <p className="mt-1 text-xs text-muted-foreground">
+            Uslubni tanlab, “Videoni yaratish” tugmasini bosing.
+          </p>
+          <button
+            type="button"
+            onClick={() => goToStage("style")}
+            className="btn-primary mt-4 w-full rounded-xl px-4 py-3 text-sm font-semibold"
+          >
+            Uslubga o‘tish
+          </button>
+        </section>
+      )}
+
     </div>
   );
 }

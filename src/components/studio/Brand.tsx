@@ -11,15 +11,17 @@ const SOCIALS = [
 export function UsageBadge({ status }: { status: StudioStatus }) {
   if (status.backendReady === false) {
     return (
-      <span className="shrink-0 rounded-full border border-destructive/40 px-3 py-1 text-xs text-destructive">
+      <span className="shrink-0 rounded-full border border-destructive/50 px-3 py-1 text-xs text-destructive">
         baza ulanmagan
       </span>
     );
   }
   return status.isAdmin ? (
-    <span className="btn-neon shrink-0 rounded-full px-3 py-1 text-xs font-semibold">VIP · cheksiz</span>
+    <span className="shrink-0 rounded-full bg-primary px-3 py-1 text-xs font-semibold text-primary-foreground">
+      VIP · cheksiz
+    </span>
   ) : (
-    <span className="glass-soft shrink-0 rounded-full px-3 py-1 font-mono text-xs text-muted-foreground">
+    <span className="shrink-0 rounded-full border border-border px-3 py-1 font-mono text-xs text-muted-foreground">
       bugun {Math.min(status.usedToday, status.limit)}/{status.limit}
     </span>
   );
@@ -29,8 +31,8 @@ export function Brand() {
   return (
     <header className="flex items-center justify-between gap-3">
       <Link to="/" className="flex min-w-0 items-center gap-2.5">
-        <span className="glass grid size-10 shrink-0 place-items-center rounded-2xl">
-          <svg viewBox="0 0 64 64" className="size-6" aria-hidden="true">
+        <span className="grid size-9 shrink-0 place-items-center rounded-xl border border-border bg-card">
+          <svg viewBox="0 0 64 64" className="size-5" aria-hidden="true">
             <path
               d="M12 20l12 12-12 12"
               fill="none"
@@ -44,7 +46,7 @@ export function Brand() {
         </span>
         <span className="truncate text-lg font-semibold tracking-tight">JustCup</span>
       </Link>
-      <nav aria-label="Ijtimoiy tarmoqlar" className="flex shrink-0 items-center gap-1.5">
+      <nav aria-label="Ijtimoiy tarmoqlar" className="flex shrink-0 items-center gap-1">
         {SOCIALS.map((social) => (
           <a
             key={social.href}
@@ -53,7 +55,7 @@ export function Brand() {
             rel="noreferrer"
             aria-label={social.label}
             title={social.label}
-            className="glass-soft grid size-10 place-items-center rounded-full text-muted-foreground transition hover:text-foreground"
+            className="grid size-9 place-items-center rounded-full text-muted-foreground transition hover:text-foreground"
           >
             <social.Icon className="size-[18px]" aria-hidden="true" />
           </a>

@@ -78,36 +78,33 @@
   --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
 }
 
-/* JustCup is dark-only: deep black glass with a red neon accent, matching the videos it makes. */
+/* JustCup is dark-only: graphite surfaces with one red accent, matching the videos it makes. */
 :root {
   color-scheme: dark;
-  --radius: 1.25rem;
-  --background: oklch(0.12 0.015 285);
-  --foreground: oklch(0.97 0.005 285);
-  --card: oklch(1 0 0 / 6%);
-  --card-foreground: oklch(0.97 0.005 285);
-  --popover: oklch(0.18 0.02 285);
-  --popover-foreground: oklch(0.97 0.005 285);
-  --primary: oklch(0.64 0.25 20);
+  --radius: 0.9rem;
+  --background: oklch(0.16 0.006 285);
+  --foreground: oklch(0.96 0.003 285);
+  --card: oklch(0.21 0.007 285);
+  --card-foreground: oklch(0.96 0.003 285);
+  --popover: oklch(0.22 0.007 285);
+  --popover-foreground: oklch(0.96 0.003 285);
+  --primary: oklch(0.64 0.23 22);
   --primary-foreground: oklch(0.99 0 0);
-  --secondary: oklch(1 0 0 / 8%);
-  --secondary-foreground: oklch(0.97 0.005 285);
-  --muted: oklch(1 0 0 / 6%);
-  --muted-foreground: oklch(0.74 0.02 285);
-  --accent: oklch(1 0 0 / 10%);
-  --accent-foreground: oklch(0.97 0.005 285);
-  --destructive: oklch(0.7 0.19 25);
+  --secondary: oklch(0.26 0.007 285);
+  --secondary-foreground: oklch(0.96 0.003 285);
+  --muted: oklch(0.25 0.006 285);
+  --muted-foreground: oklch(0.69 0.012 285);
+  --accent: oklch(0.29 0.008 285);
+  --accent-foreground: oklch(0.97 0.003 285);
+  --destructive: oklch(0.66 0.2 22);
   --destructive-foreground: oklch(0.99 0 0);
-  --success: oklch(0.82 0.17 155);
-  --border: oklch(1 0 0 / 13%);
-  --input: oklch(1 0 0 / 16%);
-  --ring: oklch(0.64 0.25 20);
-  --glow: oklch(0.64 0.25 20);
+  --success: oklch(0.78 0.14 155);
+  --border: oklch(0.31 0.008 285);
+  --input: oklch(0.35 0.008 285);
+  --ring: oklch(0.68 0.2 22);
+  --glow: var(--primary);
   --glow-violet: oklch(0.55 0.25 295);
   --glow-cyan: oklch(0.75 0.14 215);
-  --gradient-primary: linear-gradient(135deg, oklch(0.7 0.24 25), oklch(0.56 0.26 10));
-  --shadow-neon: 0 0 0 1px oklch(1 0 0 / 14%) inset, 0 12px 40px -8px color-mix(in oklab, var(--glow) 65%, transparent);
-  --shadow-glass: inset 0 1px 0 oklch(1 0 0 / 20%), inset 0 -1px 0 oklch(1 0 0 / 4%), 0 24px 60px -24px oklch(0 0 0 / 80%);
   --chart-1: var(--primary);
   --chart-2: var(--glow-violet);
   --chart-3: var(--glow-cyan);
@@ -136,43 +133,31 @@
   }
 }
 
-/* Frosted "liquid glass" surface */
-@utility glass {
-  background: linear-gradient(160deg, oklch(1 0 0 / 11%), oklch(1 0 0 / 3%) 55%, oklch(1 0 0 / 6%));
-  backdrop-filter: blur(40px) saturate(170%);
+/* Flat panel: the main surface on the studio and admin pages */
+@utility panel {
+  background: var(--card);
   border: 1px solid var(--border);
-  box-shadow: var(--shadow-glass);
 }
 
-@utility glass-soft {
-  background: oklch(1 0 0 / 5%);
-  backdrop-filter: blur(24px) saturate(150%);
-  border: 1px solid oklch(1 0 0 / 9%);
-}
-
-@utility btn-neon {
-  background: var(--gradient-primary);
+@utility btn-primary {
+  background: var(--primary);
   color: var(--primary-foreground);
-  box-shadow: var(--shadow-neon);
-  transition: transform 0.15s ease, filter 0.15s ease;
+  transition: filter 0.15s ease, transform 0.15s ease;
   &:hover {
-    filter: brightness(1.1);
+    filter: brightness(1.08);
   }
   &:active {
     transform: scale(0.98);
   }
 }
 
-/* Page backdrop: slow neon blobs behind the glass */
-@utility neon-backdrop {
+/* Page backdrop: one muted red glow at the top, nothing else */
+@utility page-bg {
   position: fixed;
   inset: 0;
   z-index: -1;
-  overflow: hidden;
   background:
-    radial-gradient(60% 40% at 15% 0%, color-mix(in oklab, var(--glow) 38%, transparent), transparent 70%),
-    radial-gradient(55% 40% at 100% 30%, color-mix(in oklab, var(--glow-violet) 34%, transparent), transparent 70%),
-    radial-gradient(60% 45% at 30% 100%, color-mix(in oklab, var(--glow-cyan) 20%, transparent), transparent 70%),
+    radial-gradient(70% 45% at 50% -8%, color-mix(in oklab, var(--glow) 16%, transparent), transparent 70%),
     var(--background);
 }
 
