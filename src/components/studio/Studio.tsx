@@ -7,6 +7,7 @@ import {
   Loader2,
   Play,
   RefreshCw,
+  RotateCcw,
   Send,
   Trash2,
   TriangleAlert,
@@ -26,10 +27,30 @@ import {
   type CodeLine,
 } from "@/lib/studio/code-lines";
 import { canCreateVideo, type StudioStatus } from "@/lib/studio/limits";
+import {
+  DEFAULT_EXPORT_LAYOUT,
+  EXPORT_LAYOUTS,
+  getLayoutDimensions,
+  type ExportLayoutId,
+} from "@/lib/studio/layouts";
 import { DEFAULT_QUALITY, QUALITY_PRESETS, getQuality, type QualityId } from "@/lib/studio/quality";
 import { studioStatusQuery } from "@/lib/studio/status-query";
 import { TELEGRAM_MAX_BYTES, telegramInitData } from "@/lib/studio/telegram";
-import { DEFAULT_THEME, VIDEO_THEMES, type ThemeId } from "@/lib/studio/themes";
+import {
+  areLyricStylesEqual,
+  DEFAULT_LYRIC_STYLE,
+  getLyricFontFamily,
+  getLyricPreviewEffect,
+  getLyricTextAlignment,
+  getThemeRoleColors,
+  LYRIC_ALIGNMENT_OPTIONS,
+  LYRIC_FONTS,
+  LYRIC_READABILITY_OPTIONS,
+  LYRIC_SIZE_MAX,
+  LYRIC_SIZE_MIN,
+  type LyricStyle,
+} from "@/lib/studio/lyric-style";
+import { DEFAULT_THEME, getTheme, VIDEO_THEMES, type ThemeId } from "@/lib/studio/themes";
 import { cn } from "@/lib/utils";
 
 type Step = "decode" | "subtitles" | "render";
@@ -53,6 +74,8 @@ type Result = {
   fileName: string;
   quality: QualityId;
   theme: ThemeId;
+  layout: ExportLayoutId;
+  lyricStyle: LyricStyle;
   lineStarts: number[];
   sizeMb: string;
   sourceFile: File;
@@ -122,7 +145,9 @@ export function Studio({ status }: { status: StudioStatus }) {
     mutationFn: (path: string) => transcribeFn({ data: { path } }),
   });
   const [quality, setQuality] = useState<QualityId>(DEFAULT_QUALITY);
+  const [layout, setLayout] = useState<ExportLayoutId>(DEFAULT_EXPORT_LAYOUT);
   const [theme, setTheme] = useState<ThemeId>(DEFAULT_THEME);
+  const [lyricStyle, setLyricStyle] = useState<LyricStyle>(DEFAULT_LYRIC_STYLE);
   const [phase, setPhase] = useState<Phase>({ kind: "idle" });
   const [fileName, setFileName] = useState<string | null>(null);
   const [lines, setLines] = useState<CodeLine[]>([]);
@@ -186,7 +211,10 @@ export function Studio({ status }: { status: StudioStatus }) {
     return ticket.path;
   }
 
-  async function sendToBot(target: Pick<Result, "blob" | "title" | "quality">, launchData: string) {
+  async function sendToBot(
+    target: Pick<Result, "blob" | "title" | "quality" | "layout">,
+    launchData: string,
+  ) {
     if (target.blob.size > TELEGRAM_MAX_BYTES) {
       setBot({
         kind: "error",
@@ -198,14 +226,15 @@ export function Studio({ status }: { status: StudioStatus }) {
     setBot({ kind: "sending" });
     try {
       const preset = getQuality(target.quality);
+      const dimensions = getLayoutDimensions(preset, target.layout);
       const videoFile = new File([target.blob], "justcup.mp4", { type: "video/mp4" });
       const path = await uploadTemporaryMedia(videoFile, "video", launchData);
       const response = await send.mutateAsync({
         path,
         initData: launchData,
         title: target.title.slice(0, 60),
-        width: preset.width,
-        height: preset.height,
+        width: dimensions.width,
+        height: dimensions.height,
       });
       setBot(
         response.ok
@@ -251,12 +280,35 @@ export function Studio({ status }: { status: StudioStatus }) {
     result !== null &&
     (result.quality !== quality ||
       result.theme !== theme ||
+      result.layout !== layout ||
+      !areLyricStylesEqual(result.lyricStyle, lyricStyle) ||
       result.lineStarts.some(
         (start, index) =>
           Math.abs(start - (currentProject?.lines[index]?.start ?? start)) > 0.001,
       ));
   const previewPosition =
     duration > 0 ? Math.min(100, Math.max(0, (previewTime / duration) * 100)) : 0;
+  const selectedLayout =
+    EXPORT_LAYOUTS.find((preset) => preset.id === layout) ?? EXPORT_LAYOUTS[0]!;
+  const previewTheme = getTheme(theme);
+  const previewColors = getThemeRoleColors(previewTheme);
+  const previewColor = lyricStyle.color ?? previewColors.first;
+  const previewEffect = getLyricPreviewEffect(lyricStyle, previewColor, 0.62);
+  const previewAlignment = getLyricTextAlignment(
+    lyricStyle.alignment,
+    selectedLayout.aspectWidth >= selectedLayout.aspectHeight,
+  );
+  const previewFont = getLyricFontFamily(lyricStyle.font);
+  const previewPieces =
+    previewLine?.pieces
+      .map((piece) => ({
+        text: piece.chars.slice(0, visibleChars(piece, previewTime)).join(""),
+        color: lyricStyle.color ?? previewColors[piece.role],
+      }))
+      .filter((piece) => piece.text.length > 0) ?? [];
+  const resultDimensions = result
+    ? getLayoutDimensions(getQuality(result.quality), result.layout)
+    : null;
 
   function chooseBackground(file: File) {
     setBackgroundError(null);
@@ -306,19 +358,23 @@ export function Studio({ status }: { status: StudioStatus }) {
     target: QualityId,
     targetTheme: ThemeId = theme,
     targetBackground?: HTMLImageElement | null,
+    targetLayout: ExportLayoutId = layout,
+    targetLyricStyle: LyricStyle = lyricStyle,
   ) {
     setPhase({ kind: "working", step: "render", progress: 0 });
     try {
       const preset = getQuality(target);
+      const dimensions = getLayoutDimensions(preset, targetLayout);
       const { renderVideo } = await import("@/lib/studio/render");
       const blob = await renderVideo({
         audio: current.audio,
         lines: current.lines,
         title: current.title,
-        width: preset.width,
-        height: preset.height,
+        width: dimensions.width,
+        height: dimensions.height,
         bitrate: preset.bitrate,
         theme: targetTheme,
+        lyricStyle: targetLyricStyle,
         backgroundImage:
           targetBackground === undefined ? (background?.image ?? null) : targetBackground,
         onProgress: (progress) => setPhase({ kind: "working", step: "render", progress }),
@@ -328,7 +384,14 @@ export function Studio({ status }: { status: StudioStatus }) {
       resultUrl.current = url;
       if (sourceUrl.current) URL.revokeObjectURL(sourceUrl.current);
       sourceUrl.current = URL.createObjectURL(current.sourceFile);
-      const next = { blob, title: current.title, quality: target, theme: targetTheme };
+      const next = {
+        blob,
+        title: current.title,
+        quality: target,
+        theme: targetTheme,
+        layout: targetLayout,
+        lyricStyle: { ...targetLyricStyle },
+      };
       // inside the Telegram bot the finished video is also delivered to the chat automatically
       if (initData) void sendToBot(next, initData);
       else setBot({ kind: "idle" });
@@ -336,7 +399,8 @@ export function Studio({ status }: { status: StudioStatus }) {
         url,
         ...next,
         lineStarts: current.lines.map((line) => line.start),
-        fileName: `${current.title.replace(/[^\p{L}\p{N}]+/gu, "-")}-${target}-${targetTheme}.mp4`,
+        fileName:
+          `${current.title.replace(/[^\p{L}\p{N}]+/gu, "-")}-${target}-${targetLayout}-${targetTheme}.mp4`,
         sizeMb: (blob.size / 1048576).toFixed(1),
         sourceFile: current.sourceFile,
         sourceFileName: safeDownloadName(current.sourceFile.name),
@@ -515,11 +579,34 @@ export function Studio({ status }: { status: StudioStatus }) {
         />
         <div className="glass-soft mt-4 flex items-center gap-3 rounded-2xl p-3">
           {background && (
-            <img
-              src={background.url}
-              alt="Tanlangan video foni"
-              className="h-20 w-14 shrink-0 rounded-xl object-cover"
-            />
+            <div
+              className="glass-soft relative grid w-16 shrink-0 place-items-center overflow-hidden rounded-xl border border-border"
+              style={{
+                aspectRatio: `${selectedLayout.aspectWidth} / ${selectedLayout.aspectHeight}`,
+              }}
+            >
+              <img
+                src={background.url}
+                alt=""
+                className="absolute inset-0 size-full object-cover"
+              />
+              <span className="absolute inset-0 bg-gradient-to-b from-black/35 via-black/55 to-black/75" />
+              <span
+                className="relative line-clamp-3 w-full px-1 font-semibold leading-tight"
+                style={{
+                  fontFamily: previewFont,
+                  fontSize: `${7 * (lyricStyle.size / 100)}px`,
+                  textAlign: previewAlignment,
+                  ...previewEffect,
+                }}
+              >
+                {previewPieces.length > 0
+                  ? previewPieces.map((piece, index) => (
+                      <span key={index} style={{ color: piece.color }}>{piece.text}</span>
+                    ))
+                  : "lyrics.js"}
+              </span>
+            </div>
           )}
           <div className="min-w-0 flex-1">
             <p className="text-sm font-semibold">Orqa fon rasmi</p>
@@ -561,25 +648,65 @@ export function Studio({ status }: { status: StudioStatus }) {
         <fieldset className="mt-5" disabled={busy}>
           <legend className="mb-2 text-xs font-medium tracking-wide text-muted-foreground uppercase">Video sifati</legend>
           <div className="glass-soft grid grid-cols-3 gap-1 rounded-2xl p-1">
-            {QUALITY_PRESETS.map((preset) => (
-              <button
-                key={preset.id}
-                type="button"
-                aria-pressed={quality === preset.id}
-                onClick={() => setQuality(preset.id)}
-                className={cn(
-                  "min-w-0 rounded-xl px-2 py-2.5 text-center transition",
-                  quality === preset.id ? "btn-neon" : "text-muted-foreground hover:text-foreground",
-                )}
-              >
-                <span className="block text-sm font-semibold">{preset.label}</span>
-                <span className="block truncate font-mono text-[10px] opacity-80">
-                  {preset.width}×{preset.height}
-                </span>
-              </button>
-            ))}
+            {QUALITY_PRESETS.map((preset) => {
+              const dimensions = getLayoutDimensions(preset, layout);
+              return (
+                <button
+                  key={preset.id}
+                  type="button"
+                  aria-pressed={quality === preset.id}
+                  onClick={() => setQuality(preset.id)}
+                  className={cn(
+                    "min-w-0 rounded-xl px-2 py-2.5 text-center transition",
+                    quality === preset.id ? "btn-neon" : "text-muted-foreground hover:text-foreground",
+                  )}
+                >
+                  <span className="block text-sm font-semibold">{preset.label}</span>
+                  <span className="block truncate font-mono text-[10px] opacity-80">
+                    {dimensions.width}×{dimensions.height}
+                  </span>
+                </button>
+              );
+            })}
           </div>
           <p className="mt-2 text-xs text-muted-foreground">{getQuality(quality).hint}</p>
+        </fieldset>
+
+        <fieldset className="mt-5" disabled={busy}>
+          <legend className="mb-2 text-xs font-medium tracking-wide text-muted-foreground uppercase">
+            Eksport joylashuvi
+          </legend>
+          <div className="glass-soft grid grid-cols-3 gap-1 rounded-2xl p-1">
+            {EXPORT_LAYOUTS.map((preset) => {
+              const dimensions = getLayoutDimensions(getQuality(quality), preset.id);
+              const active = layout === preset.id;
+              return (
+                <button
+                  key={preset.id}
+                  type="button"
+                  aria-pressed={active}
+                  onClick={() => setLayout(preset.id)}
+                  className={cn(
+                    "min-w-0 rounded-xl px-1 py-2.5 text-center transition",
+                    active ? "btn-neon" : "text-muted-foreground hover:text-foreground",
+                  )}
+                >
+                  <span
+                    className="mx-auto block h-7 rounded border border-current/70"
+                    style={{ aspectRatio: `${preset.aspectWidth} / ${preset.aspectHeight}` }}
+                  />
+                  <span className="mt-1 block text-xs font-semibold">{preset.label}</span>
+                  <span className="block font-mono text-[9px] opacity-80">{preset.ratio}</span>
+                  <span className="block truncate font-mono text-[9px] opacity-70">
+                    {dimensions.width}×{dimensions.height}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+          <p className="mt-2 text-xs text-muted-foreground">
+            Nisbat fon rasmi va lyric joylashuvini eksportga moslaydi.
+          </p>
         </fieldset>
 
         <fieldset className="mt-5" disabled={busy}>
@@ -602,6 +729,173 @@ export function Studio({ status }: { status: StudioStatus }) {
             ))}
           </div>
           <p className="mt-2 text-xs text-muted-foreground">Uslubni almashtirsangiz, tayyor videoni yangi ranglarda qayta render qilishingiz mumkin.</p>
+        </fieldset>
+
+        <fieldset className="mt-5" disabled={busy}>
+          <legend className="flex items-center justify-between gap-3 text-xs font-medium tracking-wide text-muted-foreground uppercase">
+            <span>Matn ko‘rinishi</span>
+            <button
+              type="button"
+              aria-label="Matnni joriy tema uslubiga qaytarish"
+              disabled={areLyricStylesEqual(lyricStyle, DEFAULT_LYRIC_STYLE)}
+              onClick={() => setLyricStyle(DEFAULT_LYRIC_STYLE)}
+              className="glass-soft inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium normal-case tracking-normal text-muted-foreground transition hover:text-foreground disabled:cursor-not-allowed disabled:opacity-40"
+            >
+              <RotateCcw className="size-3.5" aria-hidden="true" /> Temaga qaytarish
+            </button>
+          </legend>
+
+          <div
+            className="relative mx-auto mt-3 grid max-w-full place-items-center overflow-hidden rounded-2xl border border-white/10 px-3 py-4"
+            style={{
+              aspectRatio: `${selectedLayout.aspectWidth} / ${selectedLayout.aspectHeight}`,
+              width: `${176 * selectedLayout.aspectWidth / selectedLayout.aspectHeight}px`,
+              height: "176px",
+              backgroundColor: previewTheme.background,
+            }}
+            role="img"
+            aria-label="Matn uslubi jonli ko‘rinishi"
+          >
+            {background && (
+              <img src={background.url} alt="" className="absolute inset-0 size-full object-cover" />
+            )}
+            <span className="absolute inset-0 bg-gradient-to-b from-black/40 via-black/60 to-black/80" />
+            <p
+              className="relative z-10 line-clamp-3 w-full max-w-[88%] font-bold leading-tight"
+              style={{
+                fontFamily: previewFont,
+                fontSize: `${Math.max(12, 22 * (lyricStyle.size / 100))}px`,
+                textAlign: previewAlignment,
+                ...previewEffect,
+              }}
+            >
+              {previewPieces.length > 0
+                ? previewPieces.map((piece, index) => (
+                    <span key={index} style={{ color: piece.color }}>{piece.text}</span>
+                  ))
+                : <span style={{ color: previewColor }}>Qo‘shiq matni shu yerda ko‘rinadi</span>}
+            </p>
+          </div>
+          <p className="mt-2 text-xs text-muted-foreground">
+            {background ? `Tanlangan fon: ${background.fileName}` : `${previewTheme.name} fonida jonli ko‘rinish`}
+          </p>
+
+          <div className="mt-4">
+            <p className="mb-2 text-xs font-medium text-muted-foreground">Shrift</p>
+            <div className="glass-soft grid grid-cols-3 gap-1 rounded-2xl p-1">
+              {LYRIC_FONTS.map((font) => (
+                <button
+                  key={font.id}
+                  type="button"
+                  aria-pressed={lyricStyle.font === font.id}
+                  onClick={() => setLyricStyle((current) => ({ ...current, font: font.id }))}
+                  className={cn(
+                    "min-w-0 rounded-xl px-2 py-2 text-sm transition",
+                    lyricStyle.font === font.id
+                      ? "btn-neon"
+                      : "text-muted-foreground hover:text-foreground",
+                  )}
+                  style={{ fontFamily: font.family }}
+                >
+                  {font.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="mt-4">
+            <div className="mb-1 flex items-center justify-between gap-3">
+              <label htmlFor="lyric-size" className="text-xs font-medium text-muted-foreground">Matn o‘lchami</label>
+              <span className="font-mono text-xs text-foreground">{lyricStyle.size}%</span>
+            </div>
+            <input
+              id="lyric-size"
+              type="range"
+              min={LYRIC_SIZE_MIN}
+              max={LYRIC_SIZE_MAX}
+              step={5}
+              value={lyricStyle.size}
+              aria-label="Matn o‘lchami foizda"
+              onChange={(event) =>
+                setLyricStyle((current) => ({ ...current, size: Number(event.currentTarget.value) }))
+              }
+              className="w-full accent-primary"
+            />
+          </div>
+
+          <div className="mt-4">
+            <p className="mb-2 text-xs font-medium text-muted-foreground">Tekislash</p>
+            <div className="glass-soft grid grid-cols-4 gap-1 rounded-2xl p-1">
+              {LYRIC_ALIGNMENT_OPTIONS.map((option) => (
+                <button
+                  key={option.id}
+                  type="button"
+                  aria-pressed={lyricStyle.alignment === option.id}
+                  onClick={() => setLyricStyle((current) => ({ ...current, alignment: option.id }))}
+                  className={cn(
+                    "min-w-0 rounded-xl px-1 py-2 text-xs transition",
+                    lyricStyle.alignment === option.id
+                      ? "btn-neon"
+                      : "text-muted-foreground hover:text-foreground",
+                  )}
+                >
+                  {option.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="mt-4 flex items-center justify-between gap-3">
+            <label htmlFor="lyric-color" className="text-xs font-medium text-muted-foreground">Matn rangi</label>
+            <div className="flex items-center gap-2">
+              <input
+                id="lyric-color"
+                type="color"
+                value={lyricStyle.color ?? previewColors.first}
+                aria-label="Matn rangini tanlash"
+                onChange={(event) =>
+                  setLyricStyle((current) => ({ ...current, color: event.currentTarget.value }))
+                }
+                className="size-9 cursor-pointer rounded-lg border border-border bg-transparent p-1"
+              />
+              <button
+                type="button"
+                aria-pressed={lyricStyle.color === null}
+                onClick={() => setLyricStyle((current) => ({ ...current, color: null }))}
+                className={cn(
+                  "glass-soft rounded-xl px-3 py-2 text-xs transition",
+                  lyricStyle.color === null ? "text-foreground" : "text-muted-foreground hover:text-foreground",
+                )}
+              >
+                Mavzu rangi
+              </button>
+            </div>
+          </div>
+
+          <div className="mt-4">
+            <p className="mb-2 text-xs font-medium text-muted-foreground">O‘qilishi</p>
+            <div className="glass-soft grid grid-cols-3 gap-1 rounded-2xl p-1">
+              {LYRIC_READABILITY_OPTIONS.map((option) => (
+                <button
+                  key={option.id}
+                  type="button"
+                  aria-pressed={lyricStyle.readability === option.id}
+                  onClick={() => setLyricStyle((current) => ({ ...current, readability: option.id }))}
+                  className={cn(
+                    "min-w-0 rounded-xl px-2 py-2 text-xs transition",
+                    lyricStyle.readability === option.id
+                      ? "btn-neon"
+                      : "text-muted-foreground hover:text-foreground",
+                  )}
+                >
+                  {option.label}
+                </button>
+              ))}
+            </div>
+          </div>
+          <p className="mt-3 text-center text-[11px] text-muted-foreground">
+            Uslubni almashtirsangiz, videoga qo‘llash uchun qayta yarating.
+          </p>
         </fieldset>
       </section>
 
@@ -829,7 +1123,7 @@ export function Studio({ status }: { status: StudioStatus }) {
         </section>
       )}
 
-      {result && (
+      {result && resultDimensions && (
         <section ref={resultRef} className="glass rounded-3xl p-4">
           <div className="grid grid-cols-[auto_minmax(0,1fr)] items-center gap-4">
             <video
@@ -838,13 +1132,14 @@ export function Studio({ status }: { status: StudioStatus }) {
               playsInline
               preload="metadata"
               aria-label="Tayyor video"
-              className="aspect-[9/16] w-28 shrink-0 rounded-2xl border bg-background object-cover"
+              className="w-28 shrink-0 rounded-2xl border bg-background object-contain"
+              style={{ aspectRatio: `${resultDimensions.width} / ${resultDimensions.height}` }}
             />
             <div className="min-w-0">
               <p className="text-xs font-medium tracking-wide text-success uppercase">Tayyor</p>
               <p className="mt-1 truncate text-sm font-semibold">{result.fileName}</p>
               <p className="mt-1 font-mono text-xs text-muted-foreground">
-                {getQuality(result.quality).width}×{getQuality(result.quality).height} · {result.sizeMb} MB
+                {resultDimensions.width}×{resultDimensions.height} · {result.sizeMb} MB
               </p>
             </div>
           </div>

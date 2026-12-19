@@ -1,7 +1,18 @@
 import { describe, expect, it } from "vitest";
 import { buildCodeLines, shiftCodeLineStart } from "@/lib/studio/code-lines";
 import { DAILY_LIMIT, canCreateVideo } from "@/lib/studio/limits";
+import { DEFAULT_EXPORT_LAYOUT, EXPORT_LAYOUTS, getLayoutDimensions } from "@/lib/studio/layouts";
 import { QUALITY_PRESETS } from "@/lib/studio/quality";
+import {
+  areLyricStylesEqual,
+  DEFAULT_LYRIC_STYLE,
+  getLyricFontFamily,
+  getLyricOutlineColor,
+  getLyricPreviewEffect,
+  getLyricTextAlignment,
+  getThemeRoleColors,
+} from "@/lib/studio/lyric-style";
+import { getTheme } from "@/lib/studio/themes";
 
 describe("daily limit", () => {
   it("lets a visitor create 3 videos a day and blocks the 4th", () => {
@@ -26,6 +37,71 @@ describe("export quality", () => {
       ["1080p", 1080, 1920],
       ["2k", 1440, 2560],
     ]);
+  });
+});
+
+describe("export layouts", () => {
+  it("offers vertical, square and landscape frames at each quality", () => {
+    expect(DEFAULT_EXPORT_LAYOUT).toBe("vertical");
+    expect(EXPORT_LAYOUTS.map((layout) => layout.ratio)).toEqual(["9:16", "1:1", "16:9"]);
+    expect(
+      QUALITY_PRESETS.map((quality) => [
+        getLayoutDimensions(quality, "vertical"),
+        getLayoutDimensions(quality, "square"),
+        getLayoutDimensions(quality, "landscape"),
+      ]),
+    ).toEqual([
+      [
+        { width: 720, height: 1280 },
+        { width: 720, height: 720 },
+        { width: 1280, height: 720 },
+      ],
+      [
+        { width: 1080, height: 1920 },
+        { width: 1080, height: 1080 },
+        { width: 1920, height: 1080 },
+      ],
+      [
+        { width: 1440, height: 2560 },
+        { width: 1440, height: 1440 },
+        { width: 2560, height: 1440 },
+      ],
+    ]);
+  });
+});
+
+describe("lyric styling", () => {
+  it("uses the existing theme typography and theme-based alignment by default", () => {
+    expect(DEFAULT_LYRIC_STYLE).toEqual({
+      font: "mono",
+      size: 100,
+      alignment: "theme",
+      color: null,
+      readability: "theme",
+    });
+    expect(getLyricFontFamily("mono")).toContain("JetBrains Mono");
+    expect(getLyricTextAlignment("theme", false)).toBe("left");
+    expect(getLyricTextAlignment("theme", true)).toBe("center");
+  });
+
+  it("maps theme lyric roles and detects style edits", () => {
+    const colors = getThemeRoleColors(getTheme("matrix"));
+    expect(colors.comment).toBe(getTheme("matrix").muted);
+    expect(colors.pronoun).toBe(getTheme("matrix").accent);
+    expect(areLyricStylesEqual(DEFAULT_LYRIC_STYLE, { ...DEFAULT_LYRIC_STYLE })).toBe(true);
+    expect(areLyricStylesEqual(DEFAULT_LYRIC_STYLE, { ...DEFAULT_LYRIC_STYLE, size: 105 })).toBe(false);
+  });
+
+  it("chooses a contrasting outline and previews outline or shadow effects", () => {
+    expect(getLyricOutlineColor("#ffffff")).toBe("#05070d");
+    expect(getLyricOutlineColor("#000000")).toBe("#ffffff");
+    expect(
+      getLyricPreviewEffect({ ...DEFAULT_LYRIC_STYLE, readability: "outline" }, "#ffffff", 1)
+        .WebkitTextStroke,
+    ).toContain("#05070d");
+    expect(
+      getLyricPreviewEffect({ ...DEFAULT_LYRIC_STYLE, readability: "shadow" }, "#ffffff", 1).textShadow,
+    ).toContain("rgba(0,0,0,0.95)");
   });
 });
 

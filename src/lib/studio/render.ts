@@ -9,7 +9,15 @@ import {
   getFirstEncodableVideoCodec,
 } from "mediabunny";
 import { StudioError } from "./audio";
-import { visibleChars, type CodeLine, type Role } from "./code-lines";
+import { visibleChars, type CodeLine } from "./code-lines";
+import {
+  DEFAULT_LYRIC_STYLE,
+  getLyricFontFamily,
+  getLyricOutlineColor,
+  getLyricTextAlignment,
+  getThemeRoleColors,
+  type LyricStyle,
+} from "./lyric-style";
 import { DEFAULT_THEME, getTheme, type ThemeId } from "./themes";
 
 export type RenderOptions = {
@@ -23,11 +31,12 @@ export type RenderOptions = {
   signal?: AbortSignal;
   theme?: ThemeId;
   backgroundImage?: HTMLImageElement | null;
+  lyricStyle?: LyricStyle;
 };
 
 const FPS = 30;
 const VISUALIZER_BARS = 40;
-const MONO = '"JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace';
+const MONO = getLyricFontFamily("mono");
 
 const LINE_ALPHA = [1, 0.95, 0.72, 0.52, 0.38, 0.26, 0.16];
 const LINE_BLUR = [0, 0, 1.6, 3.2, 4.6, 6, 7];
@@ -95,22 +104,27 @@ function createPainter(
   themeId: ThemeId,
   audio: AudioBuffer,
   backgroundImage: HTMLImageElement | null,
+  lyricStyle: LyricStyle,
 ) {
   const theme = getTheme(themeId);
-  const colors: Record<Role, string> = {
-    comment: theme.muted, first: theme.text, plain: theme.text, arg: theme.argument, pronoun: theme.accent, punct: theme.punctuation,
-  };
+  const colors = getThemeRoleColors(theme);
   const context = canvas.getContext("2d", { alpha: false });
   if (!context) throw new StudioError("Brauzer video chizishni qo‘llab-quvvatlamadi.", "canvas 2d context yo‘q");
   const ctx: CanvasRenderingContext2D = context;
   const W = canvas.width;
   const H = canvas.height;
   const photoBackground = backgroundImage ? prepareBackgroundImage(backgroundImage, W, H) : null;
-  const u = W / 720;
-  const font = 62 * u;
-  const lineH = 118 * u;
-  ctx.font = `700 ${font}px ${MONO}`;
+  const u = Math.min(W, H) / 720;
+  const sizeScale = lyricStyle.size / 100;
+  const baseFont = 62 * u;
+  const baseLineH = 118 * u;
+  const font = baseFont * sizeScale;
+  const lineH = baseLineH * sizeScale;
+  const fontFamily = getLyricFontFamily(lyricStyle.font);
+  ctx.font = `700 ${font}px ${fontFamily}`;
   const charW = ctx.measureText("M").width;
+  ctx.font = `700 ${baseFont}px ${MONO}`;
+  const chromeCharW = ctx.measureText("M").width;
   const canBlur = "filter" in ctx;
   const grain = makeGrain();
   const tab = `${slug(title)}.js`;
@@ -122,7 +136,8 @@ function createPainter(
   let camY = -(ANCHORS[0] ?? 0.27) * H;
   let started = false;
 
-  const pad = Math.ceil(30 * u);
+  const pad = Math.ceil(30 * u * sizeScale);
+  const chromePad = Math.ceil(30 * u);
   type CachedLine = { typed: number; sharp: HTMLCanvasElement; blurred: Map<number, HTMLCanvasElement> };
   const cache = new Map<number, CachedLine>();
 
@@ -135,31 +150,59 @@ function createPainter(
     return { c, c2d };
   }
 
-  // Lines are drawn once (with their glow) and reused every frame; only the typed line is redrawn per character.
+  function measureLineWidth(line: CodeLine, count: number): number {
+    ctx.font = `700 ${font}px ${fontFamily}`;
+    let width = 0;
+    let left = count;
+    for (const piece of line.pieces) {
+      if (left <= 0) break;
+      const n = Math.min(left, piece.chars.length);
+      width += ctx.measureText(piece.chars.slice(0, n).join("")).width;
+      left -= n;
+    }
+    return width;
+  }
+
   function lineBitmap(index: number, line: CodeLine, count: number, dist: number): HTMLCanvasElement {
     let entry = cache.get(index);
     if (!entry || entry.typed !== count) {
-      const { c, c2d } = newCanvas((count + 1) * charW + pad * 2, lineH + pad * 2);
-      c2d.font = `700 ${font}px ${MONO}`;
+      const { c, c2d } = newCanvas(measureLineWidth(line, count) + charW + pad * 2, lineH + pad * 2);
+      c2d.font = `700 ${font}px ${fontFamily}`;
       c2d.textBaseline = "middle";
-      let col = 0;
+      let x = pad;
       let left = count;
       for (const piece of line.pieces) {
         if (left <= 0) break;
         const n = Math.min(left, piece.chars.length);
-        const color = colors[piece.role];
+        const text = piece.chars.slice(0, n).join("");
+        const color = lyricStyle.color ?? colors[piece.role];
         c2d.fillStyle = color;
-        c2d.shadowColor = color;
-        c2d.shadowBlur = 14 * u;
-        c2d.fillText(piece.chars.slice(0, n).join(""), pad + col * charW, c.height / 2);
-        col += n;
+        c2d.shadowOffsetX = 0;
+        if (lyricStyle.readability === "theme") {
+          c2d.shadowColor = color;
+          c2d.shadowBlur = 14 * u * sizeScale;
+          c2d.shadowOffsetY = 0;
+        } else if (lyricStyle.readability === "shadow") {
+          c2d.shadowColor = "rgba(0,0,0,0.95)";
+          c2d.shadowBlur = 9 * u * sizeScale;
+          c2d.shadowOffsetY = 2 * u * sizeScale;
+        } else {
+          c2d.shadowBlur = 0;
+          c2d.shadowOffsetY = 0;
+          c2d.strokeStyle = getLyricOutlineColor(color);
+          c2d.lineWidth = Math.max(2 * u, 4 * u * sizeScale);
+          c2d.lineJoin = "round";
+          c2d.strokeText(text, x, c.height / 2);
+        }
+        c2d.fillText(text, x, c.height / 2);
+        x += c2d.measureText(text).width;
         left -= n;
       }
       entry = { typed: count, sharp: c, blurred: new Map() };
       cache.set(index, entry);
       for (const key of cache.keys()) if (key < index - 8) cache.delete(key);
     }
-    const blur = (LINE_BLUR[dist] ?? 7) * u;
+    const blur = (LINE_BLUR[dist] ?? 7) * u * sizeScale;
     if (blur <= 0 || !canBlur) return entry.sharp;
     let soft = entry.blurred.get(dist);
     if (!soft) {
@@ -268,19 +311,20 @@ function createPainter(
     alpha(1);
     const curLine = lines[cur];
     const curTyped = curLine ? typed(curLine, t) : 0;
+    const currentTextWidth = curLine ? measureLineWidth(curLine, curTyped) : 0;
 
     // editor tab
     const tabY = -2.7 * lineH - cy;
     if (tabY > -lineH && tabY < H) {
       ctx.fillStyle = theme.accent;
       alpha(0.7);
-      ctx.fillRect(-0.6 * charW - cx, tabY - 0.5 * lineH, charW * 9, 3 * u);
+      ctx.fillRect(-0.6 * chromeCharW - cx, tabY - 0.5 * baseLineH, chromeCharW * 9, 3 * u);
       alpha(0.55);
       ctx.fillStyle = "#f2c94c";
-      ctx.fillRect(-0.3 * charW - cx, tabY - 0.16 * font, 0.3 * font, 0.3 * font);
+      ctx.fillRect(-0.3 * chromeCharW - cx, tabY - 0.16 * baseFont, 0.3 * baseFont, 0.3 * baseFont);
       ctx.fillStyle = "#c9ced9";
-      ctx.font = `500 ${font * 0.52}px ${MONO}`;
-      ctx.fillText(tab, 0.5 * charW - cx, tabY);
+      ctx.font = `500 ${baseFont * 0.52}px ${MONO}`;
+      ctx.fillText(tab, 0.5 * chromeCharW - cx, tabY);
       alpha(1);
     }
 
@@ -306,7 +350,7 @@ function createPainter(
     alpha(1);
 
     // cursor with its "me" tag
-    const cursorX = curTyped * charW + 0.12 * charW - cx;
+    const cursorX = currentTextWidth + 0.12 * charW - cx;
     const cursorY = cur * lineH - cy;
     const typing = curLine ? t <= curLine.end + 0.5 : false;
     const sprite = typing || t % 1 < 0.6 ? cursorOn : cursorOff;
@@ -316,10 +360,11 @@ function createPainter(
     const toastAt = lastEnd + 0.9;
     if (lines.length > 0 && t > toastAt) {
       const a = Math.min(1, (t - toastAt) / 0.4);
-      const x = 0.4 * charW - cx;
+      const w = chromeCharW * 13.2;
+      const margin = Math.max(chromePad, W * 0.08);
+      const x = Math.max(margin, Math.min(0.4 * chromeCharW - cx, W - w - margin));
       const y = cur * lineH - cy + lineH * 0.62 + (1 - a) * 14 * u;
-      const w = charW * 13.2;
-      const h = lineH * 1.12;
+      const h = baseLineH * 1.12;
       alpha(a);
       ctx.fillStyle = "rgba(22,22,26,0.92)";
       roundRect(ctx, x, y, w, h, 14 * u);
@@ -327,13 +372,13 @@ function createPainter(
       ctx.strokeStyle = "rgba(255,255,255,0.14)";
       ctx.lineWidth = 1.5 * u;
       ctx.stroke();
-      ctx.font = `500 ${font * 0.4}px ${MONO}`;
+      ctx.font = `500 ${baseFont * 0.4}px ${MONO}`;
       ctx.fillStyle = "rgba(255,255,255,0.42)";
-      ctx.fillText("● live share", x + 0.5 * charW, y + h * 0.3);
+      ctx.fillText("● live share", x + 0.5 * chromeCharW, y + h * 0.3);
       ctx.textAlign = "right";
-      ctx.fillText("now", x + w - 0.5 * charW, y + h * 0.3);
+      ctx.fillText("now", x + w - 0.5 * chromeCharW, y + h * 0.3);
       ctx.textAlign = "left";
-      ctx.font = `700 ${font * 0.54}px ${MONO}`;
+      ctx.font = `700 ${baseFont * 0.54}px ${MONO}`;
       ctx.fillStyle = "#f1f3f8";
       ctx.fillText("you left the session.", x + 0.5 * charW, y + h * 0.68);
       alpha(1);
@@ -345,7 +390,7 @@ function createPainter(
     paintBackground();
     const cx = W / 2;
     const cy = H * 0.52;
-    const r = W * 0.19;
+    const r = Math.min(W, H) * 0.19;
     const halo = ctx.createRadialGradient(cx, cy, r * 0.6, cx, cy, r * 3.2);
     halo.addColorStop(0, theme.glow);
     halo.addColorStop(1, "rgba(255,45,70,0)");
@@ -369,12 +414,12 @@ function createPainter(
       ctx.fill();
     });
     const label = [...title.toUpperCase().slice(0, 20)];
-    ctx.font = `700 ${font * 0.42}px ${MONO}`;
+    ctx.font = `700 ${baseFont * 0.42}px ${MONO}`;
     ctx.fillStyle = "rgba(255,255,255,0.42)";
     ctx.textAlign = "center";
-    const step = font * 0.42;
+    const step = baseFont * 0.42;
     label.forEach((ch, i) => ctx.fillText(ch, cx + (i - (label.length - 1) / 2) * step, cy + r * 1.75));
-    ctx.font = `500 ${font * 0.24}px ${MONO}`;
+    ctx.font = `500 ${baseFont * 0.24}px ${MONO}`;
     ctx.fillStyle = "rgba(255,255,255,0.22)";
     ctx.fillText("made with justcup", cx, cy + r * 2.05);
     ctx.textAlign = "left";
@@ -385,7 +430,21 @@ function createPainter(
     const cur = currentIndex(t);
     const line = lines[cur];
     const anchor = ANCHORS[Math.floor(cur / 4) % ANCHORS.length] ?? 0.27;
-    const targetX = Math.max(-0.13 * W, (line ? typed(line, t) : 0) * charW - 0.62 * W);
+    const lineWidth = line ? measureLineWidth(line, line.length) : 0;
+    const typedWidth = line ? measureLineWidth(line, typed(line, t)) : 0;
+    const lineNumberWidth = (String(cur + 1).length + 1.5) * charW;
+    const cursorWidth = charW * 1.1;
+    const centeredContentWidth = lineWidth + lineNumberWidth + cursorWidth;
+    const alignment = getLyricTextAlignment(lyricStyle.alignment, W >= H);
+    const canAlign = centeredContentWidth <= W * 0.82;
+    const leftMargin = 0.13 * W;
+    const targetX = !canAlign
+      ? Math.max(-leftMargin, typedWidth - 0.62 * W)
+      : alignment === "left"
+        ? -leftMargin
+        : alignment === "center"
+          ? (lineWidth - W) / 2
+          : lineWidth - W + leftMargin;
     const targetY = cur * lineH - anchor * H;
     const prevX = camX;
     const prevY = camY;
@@ -464,8 +523,10 @@ export async function renderVideo(options: RenderOptions): Promise<Blob> {
       "WebCodecs (VideoEncoder) mavjud emas",
     );
   }
+  const lyricStyle = options.lyricStyle ?? DEFAULT_LYRIC_STYLE;
+  const fontFamily = getLyricFontFamily(lyricStyle.font);
   await Promise.all(
-    ["500", "700"].map((weight) => document.fonts.load(`${weight} 40px "JetBrains Mono"`).catch(() => [])),
+    ["500", "700"].map((weight) => document.fonts.load(`${weight} 40px ${fontFamily}`).catch(() => [])),
   );
 
   const format = new Mp4OutputFormat({ fastStart: "in-memory" });
@@ -496,6 +557,7 @@ export async function renderVideo(options: RenderOptions): Promise<Blob> {
     options.theme ?? DEFAULT_THEME,
     audio,
     options.backgroundImage ?? null,
+    lyricStyle,
   );
 
   const output = new Output({ format, target: new BufferTarget() });
