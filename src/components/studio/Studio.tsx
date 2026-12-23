@@ -1562,7 +1562,7 @@ export function Studio({ status }: { status: StudioStatus }) {
               </button>
             </div>
             <div
-              className="relative mx-auto grid max-w-full place-items-center overflow-hidden rounded-xl border border-border"
+              className="relative mx-auto grid max-w-full place-items-center overflow-hidden"
               style={{
                 aspectRatio: `${selectedLayout.aspectWidth} / ${selectedLayout.aspectHeight}`,
                 width: "100%",
@@ -1942,7 +1942,7 @@ export function Studio({ status }: { status: StudioStatus }) {
             <span className="rounded-full bg-success/15 px-2.5 py-0.5 text-xs font-medium text-success">Tayyor</span>
           </div>
           <div
-            className="mx-auto mt-3 grid max-w-full place-items-center overflow-hidden rounded-xl border border-border bg-background"
+            className="mx-auto mt-3 grid max-w-full place-items-center overflow-hidden"
             style={{
               aspectRatio: `${resultDimensions.width} / ${resultDimensions.height}`,
               width: "100%",

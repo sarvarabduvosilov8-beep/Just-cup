@@ -613,13 +613,6 @@ function createPainter(
       drawScene(t, camX, camY, cur);
     }
 
-    ctx.setTransform(1, 0, 0, 1, 0, 0);
-    const vignette = ctx.createRadialGradient(W / 2, H * 0.3, W * 0.25, W / 2, H * 0.36, H * 0.72);
-    vignette.addColorStop(0, "rgba(0,0,0,0)");
-    vignette.addColorStop(1, "rgba(0,0,0,0.9)");
-    ctx.fillStyle = vignette;
-    ctx.fillRect(0, 0, W, H);
-
     if (hasCard && t > cardStart) drawCard(Math.min(1, (t - cardStart) / 0.6));
     drawVisualizer(frame);
 

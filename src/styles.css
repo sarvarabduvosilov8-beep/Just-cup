@@ -133,21 +133,52 @@
   }
 }
 
-/* Flat panel: the main surface on the studio and admin pages */
+/* Lightly tinted, translucent surfaces; no per-card blur or WebGL work. */
 @utility panel {
-  background: var(--card);
-  border: 1px solid var(--border);
+  background: color-mix(in oklab, var(--card) 62%, transparent);
+  border: 1px solid color-mix(in oklab, var(--foreground) 8%, transparent);
+  box-shadow: inset 0 1px 0 color-mix(in oklab, var(--foreground) 4%, transparent);
 }
 
 @utility btn-primary {
-  background: var(--primary);
+  background: color-mix(in oklab, var(--primary) 88%, transparent);
   color: var(--primary-foreground);
-  transition: filter 0.15s ease, transform 0.15s ease;
+  border: 1px solid color-mix(in oklab, var(--foreground) 14%, transparent);
+  transition: filter 0.15s ease;
   &:hover {
     filter: brightness(1.08);
   }
-  &:active {
-    transform: scale(0.98);
+}
+
+/* Adapted from Liquid Glass UI's `.press` utility (MIT); see THIRD_PARTY_NOTICES.md. */
+:where(button, a, [role='button'], [role='slider'], [role='switch'], [role='tab']) {
+  -webkit-tap-highlight-color: transparent;
+  transition-property: color, background-color, border-color, box-shadow, opacity, scale, filter;
+  transition-duration: 150ms;
+  transition-timing-function: cubic-bezier(0.23, 1, 0.32, 1);
+}
+
+:where(
+  button:not(:disabled):not([aria-disabled='true']),
+  a:not([aria-disabled='true']),
+  [role='button']:not([aria-disabled='true']),
+  [role='slider']:not([aria-disabled='true']),
+  [role='switch']:not([aria-disabled='true']),
+  [role='tab']:not([aria-disabled='true'])
+):active {
+  scale: 0.96;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :where(
+    button:not(:disabled):not([aria-disabled='true']),
+    a:not([aria-disabled='true']),
+    [role='button']:not([aria-disabled='true']),
+    [role='slider']:not([aria-disabled='true']),
+    [role='switch']:not([aria-disabled='true']),
+    [role='tab']:not([aria-disabled='true'])
+  ):active {
+    scale: 1;
   }
 }
 
