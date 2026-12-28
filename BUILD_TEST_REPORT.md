@@ -10,8 +10,8 @@
 
 ## Verification
 
-- Source build, TypeScript, lint, tests, and live Neon/Blob integrations have not yet been run in this workspace.
-- Neon and the private Blob store must be connected to the existing Vercel project before the migrated deployment can use them.
-- The existing Supabase `daily_usage` history must be copied to Neon using the SQL steps in `DEPLOYMENT_CHECKLIST.md` before removing the old Supabase environment variables.
+- Source build, TypeScript, lint, tests, and runtime media-library flows have not yet been verified from this workspace.
+- The existing private `justcup-blob` store is active and connected to the JustCup Vercel project for Preview and Production; its Vercel-managed Blob environment variables are present. Signed saved-project upload, read, and delete still need a runtime smoke test.
+- Neon `DATABASE_URL` is configured for Preview and Production. Confirm the existing Supabase `daily_usage` history import before removing the old Supabase environment variables.
 
 Do not switch the production deployment or Telegram bot until the Preview build and manual smoke tests pass.

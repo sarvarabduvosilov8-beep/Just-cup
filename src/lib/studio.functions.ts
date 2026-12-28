@@ -1,6 +1,20 @@
 import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
 import { createMediaUploadTicket, deleteTemporaryMedia, loginAdmin, logoutAdmin, readAdminOverview, readStatus, sendUploadedVideoToTelegram, setupTelegramBot, transcribeUploadedAudio } from "./studio.server";
+import {
+  cleanupUncommittedProjectAssets,
+  createSavedProjectAssetTicket,
+  deleteSavedProject,
+  listSavedProjects,
+  loadSavedProject,
+  saveProject,
+} from "./studio/projects.server";
+import {
+  cleanupSavedProjectAssetsInputSchema,
+  createProjectAssetInputSchema,
+  saveStudioProjectSchema,
+  savedProjectIdInputSchema,
+} from "./studio/saved-projects";
 import { DAILY_LIMIT, type StudioStatus } from "./studio/limits";
 
 
@@ -102,3 +116,29 @@ export const getAdminOverview = createServerFn({ method: "GET" }).handler(async 
     return { ok: false as const, error: "Statistikani yuklab bo‘lmadi." };
   }
 });
+
+
+
+export const createSavedProjectAssetUpload = createServerFn({ method: "POST" })
+  .inputValidator((data: unknown) => createProjectAssetInputSchema.parse(data))
+  .handler(async ({ data }) => createSavedProjectAssetTicket(data));
+
+export const getSavedStudioProjects = createServerFn({ method: "POST" })
+  .inputValidator((data: unknown) => z.object({ ownerToken: z.string().regex(/^[0-9a-f]{64}$/) }).parse(data))
+  .handler(async ({ data }) => listSavedProjects(data.ownerToken));
+
+export const loadSavedStudioProject = createServerFn({ method: "POST" })
+  .inputValidator((data: unknown) => savedProjectIdInputSchema.parse(data))
+  .handler(async ({ data }) => loadSavedProject(data));
+
+export const saveStudioProject = createServerFn({ method: "POST" })
+  .inputValidator((data: unknown) => saveStudioProjectSchema.parse(data))
+  .handler(async ({ data }) => saveProject(data));
+
+export const deleteSavedStudioProject = createServerFn({ method: "POST" })
+  .inputValidator((data: unknown) => savedProjectIdInputSchema.parse(data))
+  .handler(async ({ data }) => deleteSavedProject(data));
+
+export const cleanupSavedStudioProjectAssets = createServerFn({ method: "POST" })
+  .inputValidator((data: unknown) => cleanupSavedProjectAssetsInputSchema.parse(data))
+  .handler(async ({ data }) => cleanupUncommittedProjectAssets(data));

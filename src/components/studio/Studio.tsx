@@ -4,6 +4,8 @@ import {
   Check,
   ChevronDown,
   Download,
+  Film,
+  FolderOpen,
   ImagePlus,
   Loader2,
   Pause,
@@ -18,8 +20,14 @@ import {
 import type { ReactNode } from "react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
+  cleanupSavedStudioProjectAssets,
   createMediaUpload,
+  createSavedProjectAssetUpload,
+  deleteSavedStudioProject,
   deleteTempMedia,
+  getSavedStudioProjects,
+  loadSavedStudioProject,
+  saveStudioProject,
   sendToTelegram,
   transcribeAudio,
 } from "@/lib/studio.functions";
@@ -74,11 +82,17 @@ import {
   type VideoCardTransition,
 } from "@/lib/studio/video-cards";
 import {
+  getStudioLibraryToken,
+  type SavedProjectSettings,
+  type SavedProjectSummary,
+} from "@/lib/studio/saved-projects";
+import {
   readVideoCardPresets,
   writeVideoCardPresets,
   type VideoCardPreset,
 } from "@/lib/studio/video-card-presets";
 import { DEFAULT_THEME, getTheme, VIDEO_THEMES, type ThemeId } from "@/lib/studio/themes";
+import { GlassButton } from "@/components/liquid-glass/glass-button";
 import { cn } from "@/lib/utils";
 
 type Step = "decode" | "subtitles" | "render";
@@ -94,6 +108,8 @@ type Project = {
   lines: CodeLine[];
   automaticStarts: number[];
   sourceFile: File;
+  savedId?: string;
+  savedAudioPath?: string;
 };
 type Result = {
   url: string;
@@ -112,17 +128,31 @@ type Result = {
   sizeMb: string;
   sourceFile: File;
   sourceFileName: string;
+  backgroundKey: string | null;
 };
 type BotState =
   | { kind: "idle" }
   | { kind: "sending" }
   | { kind: "sent" }
   | { kind: "error"; message: string; detail: string | null };
-type BackgroundSelection = {
-  image: HTMLImageElement;
-  url: string;
-  fileName: string;
-};
+type BackgroundSelection =
+  | {
+      kind: "image";
+      image: HTMLImageElement;
+      file: File;
+      url: string;
+      fileName: string;
+      key: string;
+      savedPath?: string;
+    }
+  | {
+      kind: "video";
+      file: File;
+      url: string;
+      fileName: string;
+      key: string;
+      savedPath?: string;
+    };
 type FlowStage = "upload" | "style" | "result";
 
 /** Cap the preview box height so a vertical frame does not push the controls off-screen. */
@@ -164,6 +194,7 @@ function lyricStyleSummary(style: LyricStyle): string {
 }
 
 const MAX_BACKGROUND_IMAGE_BYTES = 20 * 1024 * 1024;
+const MAX_BACKGROUND_VIDEO_BYTES = 49 * 1024 * 1024;
 
 const STEPS: { id: Step; label: string }[] = [
   { id: "decode", label: "Ovoz o‘qilmoqda" },
@@ -175,6 +206,34 @@ const VIDEO_CARD_CONTROLS: { id: VideoCardId; label: string }[] = [
   { id: "opening", label: "Kirish kartasi" },
   { id: "closing", label: "Yakun kartasi" },
 ];
+
+function fileContentType(file: File): string {
+  if (file.type) return file.type;
+  const extension = file.name.split(".").at(-1)?.toLowerCase();
+  const types: Record<string, string> = {
+    aac: "audio/aac",
+    flac: "audio/flac",
+    m4a: "audio/mp4",
+    mp3: "audio/mpeg",
+    mp4: "video/mp4",
+    mov: "video/quicktime",
+    ogg: "audio/ogg",
+    png: "image/png",
+    jpg: "image/jpeg",
+    jpeg: "image/jpeg",
+    webm: "video/webm",
+    wav: "audio/wav",
+    webp: "image/webp",
+  };
+  return types[extension ?? ""] ?? "application/octet-stream";
+}
+
+function backgroundKindForFile(file: File): "image" | "video" | null {
+  const type = fileContentType(file);
+  if (type.startsWith("image/")) return "image";
+  if (type.startsWith("video/")) return "video";
+  return null;
+}
 
 function titleOf(file: File): string {
   return (
@@ -215,6 +274,11 @@ function lineText(line: CodeLine): string {
 export function Studio({ status }: { status: StudioStatus }) {
   const queryClient = useQueryClient();
   const createUploadFn = useServerFn(createMediaUpload);
+  const createSavedAssetUploadFn = useServerFn(createSavedProjectAssetUpload);
+  const deleteSavedProjectFn = useServerFn(deleteSavedStudioProject);
+  const getSavedProjectsFn = useServerFn(getSavedStudioProjects);
+  const loadSavedProjectFn = useServerFn(loadSavedStudioProject);
+  const saveSavedProjectFn = useServerFn(saveStudioProject);
   const deleteTempMediaFn = useServerFn(deleteTempMedia);
   const transcribeFn = useServerFn(transcribeAudio);
   const transcribe = useMutation({
@@ -253,11 +317,22 @@ export function Studio({ status }: { status: StudioStatus }) {
   const audioPreviewGainRef = useRef<GainNode | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const backgroundInputRef = useRef<HTMLInputElement>(null);
+  const backgroundVideoRef = useRef<HTMLVideoElement>(null);
   const backgroundUrlRef = useRef<string | null>(null);
   const sequencePreviewTimeRef = useRef(0);
   const [background, setBackground] = useState<BackgroundSelection | null>(null);
   const [backgroundLoading, setBackgroundLoading] = useState(false);
   const [backgroundError, setBackgroundError] = useState<string | null>(null);
+  const [libraryToken, setLibraryToken] = useState<string | null>(null);
+  const [savedProjects, setSavedProjects] = useState<SavedProjectSummary[]>([]);
+  const [libraryOpen, setLibraryOpen] = useState(false);
+  const [libraryLoading, setLibraryLoading] = useState(false);
+  const [librarySaving, setLibrarySaving] = useState(false);
+  const [loadingSavedProjectId, setLoadingSavedProjectId] = useState<string | null>(null);
+  const [deletingSavedProjectId, setDeletingSavedProjectId] = useState<string | null>(null);
+  const [libraryName, setLibraryName] = useState("");
+  const [libraryError, setLibraryError] = useState<string | null>(null);
+  const [libraryNotice, setLibraryNotice] = useState<string | null>(null);
   const [initData, setInitData] = useState<string | null>(null);
   const [bot, setBot] = useState<BotState>({ kind: "idle" });
   const sendFn = useServerFn(sendToTelegram);
@@ -282,6 +357,22 @@ export function Studio({ status }: { status: StudioStatus }) {
       setVideoCardPresetMessage("Saqlangan presetlarni brauzer xotirasidan o‘qib bo‘lmadi.");
     }
   }, []);
+
+  useEffect(() => {
+    try {
+      const token = getStudioLibraryToken(window.localStorage);
+      setLibraryToken(token);
+      setLibraryLoading(true);
+      void getSavedProjectsFn({ data: { ownerToken: token } })
+        .then(setSavedProjects)
+        .catch((error: unknown) => {
+          setLibraryError(error instanceof Error ? error.message : "Loyihalarni yuklab bo‘lmadi.");
+        })
+        .finally(() => setLibraryLoading(false));
+    } catch {
+      setLibraryError("Loyiha kutubxonasi uchun brauzer xotirasidan foydalanib bo‘lmadi.");
+    }
+  }, [getSavedProjectsFn]);
 
   async function uploadTemporaryMedia(
     file: File,
@@ -310,6 +401,236 @@ export function Studio({ status }: { status: StudioStatus }) {
       );
     }
     return ticket.path;
+  }
+
+  async function uploadSavedProjectAsset(
+    ownerToken: string,
+    projectId: string,
+    file: File,
+    asset: "audio" | "background",
+    kind: "audio" | "image" | "video",
+    createdPaths: string[],
+  ): Promise<string> {
+    const contentType = fileContentType(file);
+    const ticket = await createSavedAssetUploadFn({
+      data: {
+        ownerToken,
+        id: projectId,
+        asset,
+        kind,
+        fileName: file.name.slice(0, 160),
+        contentType,
+        size: file.size,
+      },
+    });
+    createdPaths.push(ticket.path);
+    const response = await fetch(ticket.uploadUrl, {
+      method: "PUT",
+      headers: { "Content-Type": contentType },
+      body: file,
+    });
+    if (!response.ok) {
+      const detail = (await response.text().catch(() => "")).slice(0, 200);
+      throw new Error(`Loyiha faylini saqlab bo‘lmadi: ${detail || `HTTP ${response.status}`}`);
+    }
+    return ticket.path;
+  }
+
+  async function refreshSavedProjects(ownerToken: string | null = libraryToken): Promise<void> {
+    if (!ownerToken) return;
+    setLibraryLoading(true);
+    try {
+      setSavedProjects(await getSavedProjectsFn({ data: { ownerToken } }));
+      setLibraryError(null);
+    } catch (error) {
+      setLibraryError(error instanceof Error ? error.message : "Loyihalarni yuklab bo‘lmadi.");
+    } finally {
+      setLibraryLoading(false);
+    }
+  }
+
+  async function saveProjectToLibrary(): Promise<void> {
+    const current = project.current;
+    const ownerToken = libraryToken;
+    if (!current || !ownerToken || librarySaving) return;
+
+    const id = current.savedId ?? crypto.randomUUID();
+    const title = libraryName.trim() || current.title;
+    const createdPaths: string[] = [];
+    setLibrarySaving(true);
+    setLibraryError(null);
+    setLibraryNotice(null);
+
+    try {
+      const sourceKind = fileContentType(current.sourceFile).startsWith("video/") ? "video" : "audio";
+      const audioUpload = current.savedAudioPath
+        ? Promise.resolve(current.savedAudioPath)
+        : uploadSavedProjectAsset(ownerToken, id, current.sourceFile, "audio", sourceKind, createdPaths);
+      const backgroundUpload = background
+        ? background.savedPath
+          ? Promise.resolve(background.savedPath)
+          : uploadSavedProjectAsset(
+              ownerToken,
+              id,
+              background.file,
+              "background",
+              background.kind,
+              createdPaths,
+            )
+        : Promise.resolve(null);
+      const [audioResult, backgroundResult] = await Promise.allSettled([audioUpload, backgroundUpload]);
+      if (audioResult.status === "rejected") throw audioResult.reason;
+      if (backgroundResult.status === "rejected") throw backgroundResult.reason;
+
+      const settings: SavedProjectSettings = {
+        quality,
+        layout,
+        theme,
+        lyricStyle: { ...lyricStyle },
+        videoCards: copyVideoCards(videoCards),
+        videoTransition,
+        audioFadeInDuration,
+        audioFadeOutDuration,
+      };
+      await saveSavedProjectFn({
+        data: {
+          ownerToken,
+          id,
+          title,
+          sourceFileName: current.sourceFile.name.slice(0, 160),
+          audioPath: audioResult.value,
+          background:
+            background && backgroundResult.value
+              ? {
+                  kind: background.kind,
+                  path: backgroundResult.value,
+                  fileName: background.fileName.slice(0, 160),
+                }
+              : null,
+          lines: current.lines,
+          settings,
+        },
+      });
+
+      current.savedId = id;
+      current.savedAudioPath = audioResult.value;
+      if (background && backgroundResult.value && !background.savedPath) {
+        setBackground((selected) =>
+          selected?.key === background.key ? { ...selected, savedPath: backgroundResult.value } : selected,
+        );
+      }
+      setLibraryName(title);
+      setLibraryNotice(`“${title}” kutubxonaga saqlandi.`);
+      await refreshSavedProjects(ownerToken);
+    } catch (error) {
+      if (createdPaths.length > 0) {
+        await cleanupSavedStudioProjectAssets({
+          data: { ownerToken, id, paths: createdPaths },
+        }).catch(() => undefined);
+      }
+      setLibraryError(error instanceof Error ? error.message : "Loyihani saqlab bo‘lmadi.");
+    } finally {
+      setLibrarySaving(false);
+    }
+  }
+
+  async function openSavedProject(id: string): Promise<void> {
+    const ownerToken = libraryToken;
+    if (!ownerToken || busy || librarySaving) return;
+    setLoadingSavedProjectId(id);
+    setLibraryError(null);
+    setLibraryNotice(null);
+
+    try {
+      const saved = await loadSavedProjectFn({ data: { ownerToken, id } });
+      const audioResponse = await fetch(saved.audioUrl);
+      if (!audioResponse.ok) throw new Error("Saqlangan audio faylni yuklab bo‘lmadi.");
+      const audioBlob = await audioResponse.blob();
+      const sourceFile = new File([audioBlob], saved.sourceFileName, { type: audioBlob.type });
+      const { decodeAudio } = await import("@/lib/studio/audio");
+      const audio = await decodeAudio(sourceFile);
+
+      if (saved.background) {
+        const backgroundResponse = await fetch(saved.background.url);
+        if (!backgroundResponse.ok) throw new Error("Saqlangan fon faylini yuklab bo‘lmadi.");
+        const backgroundBlob = await backgroundResponse.blob();
+        const backgroundFile = new File([backgroundBlob], saved.background.fileName, {
+          type: backgroundBlob.type,
+        });
+        if (!(await chooseBackground(backgroundFile, saved.background.path))) {
+          throw new Error("Saqlangan fon faylini ochib bo‘lmadi.");
+        }
+      } else {
+        removeBackground();
+      }
+
+      if (resultUrl.current) URL.revokeObjectURL(resultUrl.current);
+      if (sourceUrl.current) URL.revokeObjectURL(sourceUrl.current);
+      resultUrl.current = null;
+      sourceUrl.current = URL.createObjectURL(sourceFile);
+      const loadedLines = saved.lines;
+      project.current = {
+        title: saved.title,
+        audio,
+        lines: loadedLines,
+        automaticStarts: loadedLines.map((line) => line.start),
+        sourceFile,
+        savedId: saved.id,
+        savedAudioPath: saved.audioPath,
+      };
+      setFileName(saved.sourceFileName);
+      setLibraryName(saved.title);
+      setLines(loadedLines);
+      setQuality(saved.settings.quality);
+      setLayout(saved.settings.layout);
+      setTheme(saved.settings.theme);
+      setLyricStyle({ ...saved.settings.lyricStyle });
+      setVideoCards(copyVideoCards(saved.settings.videoCards));
+      setVideoTransition(saved.settings.videoTransition);
+      setAudioFadeInDuration(saved.settings.audioFadeInDuration);
+      setAudioFadeOutDuration(saved.settings.audioFadeOutDuration);
+      setResult(null);
+      setPhase({ kind: "ready" });
+      setStage("style");
+      setOpenSection(null);
+      setPreviewTime(0);
+      setSequencePreviewTime(0);
+      sequencePreviewTimeRef.current = 0;
+      setSequencePreviewPlaying(false);
+      setLibraryNotice(`“${saved.title}” ochildi.`);
+      requestAnimationFrame(() => flowTop.current?.scrollIntoView({ behavior: "smooth", block: "start" }));
+    } catch (error) {
+      setLibraryError(error instanceof Error ? error.message : "Loyihani ochib bo‘lmadi.");
+    } finally {
+      setLoadingSavedProjectId(null);
+    }
+  }
+
+  async function deleteProjectFromLibrary(id: string): Promise<void> {
+    const ownerToken = libraryToken;
+    if (!ownerToken || deletingSavedProjectId) return;
+    setDeletingSavedProjectId(id);
+    setLibraryError(null);
+    setLibraryNotice(null);
+
+    try {
+      await deleteSavedProjectFn({ data: { ownerToken, id } });
+      setSavedProjects((current) => current.filter((saved) => saved.id !== id));
+      if (project.current?.savedId === id) {
+        delete project.current.savedId;
+        delete project.current.savedAudioPath;
+        setBackground((current) => {
+          if (!current?.savedPath) return current;
+          const { savedPath: _savedPath, ...localBackground } = current;
+          return { ...localBackground, key: crypto.randomUUID() };
+        });
+      }
+      setLibraryNotice("Loyiha o‘chirildi. Ochiq audio va sozlamalar shu qurilmada qoladi.");
+    } catch (error) {
+      setLibraryError(error instanceof Error ? error.message : "Loyihani o‘chirib bo‘lmadi.");
+    } finally {
+      setDeletingSavedProjectId(null);
+    }
   }
 
   async function sendToBot(
@@ -381,6 +702,7 @@ export function Studio({ status }: { status: StudioStatus }) {
     (result.quality !== quality ||
       result.theme !== theme ||
       result.layout !== layout ||
+      result.backgroundKey !== (background?.key ?? null) ||
       !areLyricStylesEqual(result.lyricStyle, lyricStyle) ||
       !areVideoCardsEqual(result.videoCards, videoCards) ||
       ((videoCards.opening.enabled || videoCards.closing.enabled) &&
@@ -437,40 +759,48 @@ export function Studio({ status }: { status: StudioStatus }) {
   const extraSections: ExtraSection[] = [
     {
       id: "background",
-      label: "Fon rasmi",
+      label: "Fon rasmi yoki video",
       summary: background ? background.fileName : "Tanlanmagan",
       render: () => (
         <div className="rounded-xl border border-border p-3">
           <input
             ref={backgroundInputRef}
             type="file"
-            accept="image/*"
+            accept="image/*,video/mp4,video/webm,video/quicktime,.mp4,.webm,.mov"
             className="sr-only"
-            aria-label="Video uchun orqa fon rasmi"
-            disabled={busy || backgroundLoading}
+            aria-label="Video uchun orqa fon rasmi yoki video"
+            disabled={busy || librarySaving || backgroundLoading}
             onChange={(event) => {
               const file = event.target.files?.[0];
               event.target.value = "";
-              if (file) chooseBackground(file);
+              if (file) void chooseBackground(file);
             }}
           />
           <p className="truncate text-sm">
-            {backgroundLoading ? "Rasm yuklanmoqda…" : background ? background.fileName : "Ixtiyoriy rasm · 20 MB gacha"}
+            {backgroundLoading
+              ? "Fon yuklanmoqda…"
+              : background
+                ? background.fileName
+                : "Rasm 20 MB, video 49 MB gacha · ixtiyoriy"}
           </p>
           <div className="mt-2 flex flex-wrap gap-2">
             <button
               type="button"
-              disabled={busy || backgroundLoading}
+              disabled={busy || librarySaving || backgroundLoading}
               onClick={() => backgroundInputRef.current?.click()}
               className="inline-flex items-center gap-1.5 rounded-lg border border-border px-3 py-1.5 text-xs font-medium transition hover:bg-accent disabled:opacity-60"
             >
-              <ImagePlus className="size-3.5" aria-hidden="true" />
-              {background ? "Rasmni almashtirish" : "Rasm tanlash"}
+              {background?.kind === "video" ? (
+                <Film className="size-3.5" aria-hidden="true" />
+              ) : (
+                <ImagePlus className="size-3.5" aria-hidden="true" />
+              )}
+              {background ? "Fon faylini almashtirish" : "Rasm yoki video tanlash"}
             </button>
             {background && (
               <button
                 type="button"
-                disabled={busy}
+                disabled={busy || librarySaving}
                 onClick={removeBackground}
                 className="inline-flex items-center gap-1.5 rounded-lg border border-border px-3 py-1.5 text-xs font-medium transition hover:bg-accent disabled:opacity-60"
               >
@@ -544,7 +874,7 @@ export function Studio({ status }: { status: StudioStatus }) {
                         className="w-full rounded-lg border border-border bg-background px-2 py-2 text-xs text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring"
                       >
                         <option value="theme">Joriy tema</option>
-                        <option value="photo" disabled={!background}>Tanlangan rasm</option>
+                        <option value="photo" disabled={!background}>Tanlangan fon</option>
                       </select>
                     </label>
                     <label className="min-w-0">
@@ -902,38 +1232,80 @@ export function Studio({ status }: { status: StudioStatus }) {
     return () => window.clearInterval(timer);
   }, [sequencePreviewPlaying, sequenceDuration, duration, videoCards]);
 
-  function chooseBackground(file: File) {
+  async function chooseBackground(file: File, savedPath?: string): Promise<boolean> {
     setBackgroundError(null);
-    if (!file.type.startsWith("image/")) {
-      setBackgroundError("Fon uchun rasm faylini tanlang.");
-      return;
+    const kind = backgroundKindForFile(file);
+    if (!kind) {
+      setBackgroundError("Fon uchun rasm yoki video faylini tanlang.");
+      return false;
     }
-    if (file.size > MAX_BACKGROUND_IMAGE_BYTES) {
+    if (kind === "image" && file.size > MAX_BACKGROUND_IMAGE_BYTES) {
       setBackgroundError("Rasm hajmi 20 MB dan oshmasin.");
-      return;
+      return false;
+    }
+    if (kind === "video" && file.size > MAX_BACKGROUND_VIDEO_BYTES) {
+      setBackgroundError("Fon videosi 49 MB dan kichik bo‘lishi kerak.");
+      return false;
     }
 
     setBackgroundLoading(true);
     const url = URL.createObjectURL(file);
-    const image = new Image();
-    image.onload = () => {
-      if (image.naturalWidth * image.naturalHeight > 40_000_000) {
-        URL.revokeObjectURL(url);
-        setBackgroundLoading(false);
-        setBackgroundError("Rasm o‘lchami juda katta. Kichikroq rasm tanlang.");
-        return;
+    try {
+      if (kind === "image") {
+        const image = new Image();
+        await new Promise<void>((resolve, reject) => {
+          image.onload = () => resolve();
+          image.onerror = () => reject(new Error("Rasmni ochib bo‘lmadi."));
+          image.src = url;
+        });
+        if (image.naturalWidth * image.naturalHeight > 40_000_000) {
+          throw new Error("Rasm o‘lchami juda katta. Kichikroq rasm tanlang.");
+        }
+        if (backgroundUrlRef.current) URL.revokeObjectURL(backgroundUrlRef.current);
+        backgroundUrlRef.current = url;
+        setBackground({
+          kind,
+          image,
+          file,
+          url,
+          fileName: file.name,
+          key: savedPath ?? crypto.randomUUID(),
+          ...(savedPath ? { savedPath } : {}),
+        });
+        return true;
       }
+
+      const video = document.createElement("video");
+      video.preload = "metadata";
+      video.muted = true;
+      video.src = url;
+      await new Promise<void>((resolve, reject) => {
+        video.onloadedmetadata = () => resolve();
+        video.onerror = () => reject(new Error("Videoni ochib bo‘lmadi. MP4 yoki WebM faylini tanlang."));
+      });
+      if (!video.videoWidth || !video.videoHeight || video.videoWidth * video.videoHeight > 40_000_000) {
+        throw new Error("Video o‘lchami qo‘llab-quvvatlanmaydi. Kichikroq video tanlang.");
+      }
+      video.removeAttribute("src");
+      video.load();
       if (backgroundUrlRef.current) URL.revokeObjectURL(backgroundUrlRef.current);
       backgroundUrlRef.current = url;
-      setBackground({ image, url, fileName: file.name });
-      setBackgroundLoading(false);
-    };
-    image.onerror = () => {
+      setBackground({
+        kind,
+        file,
+        url,
+        fileName: file.name,
+        key: savedPath ?? crypto.randomUUID(),
+        ...(savedPath ? { savedPath } : {}),
+      });
+      return true;
+    } catch (error) {
       URL.revokeObjectURL(url);
+      setBackgroundError(error instanceof Error ? error.message : "Fon faylini ochib bo‘lmadi.");
+      return false;
+    } finally {
       setBackgroundLoading(false);
-      setBackgroundError("Rasmni ochib bo‘lmadi. Boshqa rasm tanlab ko‘ring.");
-    };
-    image.src = url;
+    }
   }
 
   function removeBackground() {
@@ -947,7 +1319,7 @@ export function Studio({ status }: { status: StudioStatus }) {
     current: Project,
     target: QualityId,
     targetTheme: ThemeId = theme,
-    targetBackground?: HTMLImageElement | null,
+    targetBackground?: BackgroundSelection | null,
     targetLayout: ExportLayoutId = layout,
     targetLyricStyle: LyricStyle = lyricStyle,
     targetVideoCards: VideoCards = videoCards,
@@ -960,6 +1332,7 @@ export function Studio({ status }: { status: StudioStatus }) {
     setStage("result");
     requestAnimationFrame(() => flowTop.current?.scrollIntoView({ behavior: "smooth", block: "start" }));
     setPhase({ kind: "working", step: "render", progress: 0 });
+    const selectedBackground = targetBackground === undefined ? background : targetBackground;
     try {
       const preset = getQuality(target);
       const dimensions = getLayoutDimensions(preset, targetLayout);
@@ -977,8 +1350,8 @@ export function Studio({ status }: { status: StudioStatus }) {
         videoTransition: targetVideoTransition,
         audioFadeInDuration: targetAudioFadeInDuration,
         audioFadeOutDuration: targetAudioFadeOutDuration,
-        backgroundImage:
-          targetBackground === undefined ? (background?.image ?? null) : targetBackground,
+        backgroundImage: selectedBackground?.kind === "image" ? selectedBackground.image : null,
+        backgroundVideo: selectedBackground?.kind === "video" ? backgroundVideoRef.current : null,
         onProgress: (progress) => setPhase({ kind: "working", step: "render", progress }),
       });
       if (resultUrl.current) URL.revokeObjectURL(resultUrl.current);
@@ -1010,6 +1383,7 @@ export function Studio({ status }: { status: StudioStatus }) {
         sizeMb: (blob.size / 1048576).toFixed(1),
         sourceFile: current.sourceFile,
         sourceFileName: safeDownloadName(current.sourceFile.name),
+        backgroundKey: selectedBackground?.key ?? null,
       });
       setPhase({ kind: "done" });
     } catch (error) {
@@ -1145,6 +1519,13 @@ export function Studio({ status }: { status: StudioStatus }) {
     setStage("upload");
     requestAnimationFrame(() => flowTop.current?.scrollIntoView({ behavior: "smooth", block: "start" }));
     setFileName(file.name);
+    setLibraryName(titleOf(file));
+    setBackground((selected) => {
+      if (!selected?.savedPath) return selected;
+      const { savedPath: _savedPath, ...localBackground } = selected;
+      return { ...localBackground, key: crypto.randomUUID() };
+    });
+    setBackgroundError(null);
     setResult(null);
     setOpenSection(null);
     setLines([]);
@@ -1395,13 +1776,132 @@ export function Studio({ status }: { status: StudioStatus }) {
         accept="audio/*,video/*,.mp3,.m4a,.wav,.ogg,.mp4,.mov,.webm"
         className="sr-only"
         aria-label="Qo‘shiq yoki video fayl"
-        disabled={busy || !allowed}
+        disabled={busy || librarySaving || !allowed}
         onChange={(event) => {
           const file = event.target.files?.[0];
           event.target.value = "";
           if (file) void start(file);
         }}
       />
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <GlassButton
+          material="clear"
+          size="sm"
+          icon={<FolderOpen aria-hidden="true" />}
+          iconPosition="start"
+          aria-expanded={libraryOpen}
+          aria-controls="studio-project-library"
+          disabled={!libraryToken || libraryLoading}
+          onClick={() => {
+            if (!libraryOpen) void refreshSavedProjects();
+            setLibraryOpen((open) => !open);
+          }}
+          className="border border-white/15 bg-white/10 text-foreground"
+        >
+          Loyiha kutubxonasi
+        </GlassButton>
+        <GlassButton
+          material="tinted"
+          size="sm"
+          disabled={!hasProject || busy || librarySaving || !libraryToken}
+          onClick={() => void saveProjectToLibrary()}
+          className="bg-primary/75 text-primary-foreground"
+        >
+          {librarySaving ? <Loader2 className="size-4 animate-spin" aria-hidden="true" /> : <Check className="size-4" aria-hidden="true" />}
+          {librarySaving ? "Saqlanmoqda…" : currentProject?.savedId ? "Loyihani yangilash" : "Loyihani saqlash"}
+        </GlassButton>
+      </div>
+
+      {libraryOpen && (
+        <section id="studio-project-library" className="panel rounded-2xl p-4" aria-label="Loyiha kutubxonasi">
+          <div className="flex items-center justify-between gap-3">
+            <h2 className="text-sm font-semibold">Saqlangan loyihalar</h2>
+            <span className="text-xs text-muted-foreground">{savedProjects.length} ta</span>
+          </div>
+          <label htmlFor="saved-project-name" className="mt-3 block text-xs text-muted-foreground">
+            Loyiha nomi
+          </label>
+          <div className="mt-2 flex flex-wrap gap-2">
+            <input
+              id="saved-project-name"
+              type="text"
+              maxLength={100}
+              disabled={librarySaving}
+              value={libraryName}
+              onChange={(event) => setLibraryName(event.currentTarget.value)}
+              placeholder={currentProject?.title ?? "Yangi loyiha"}
+              className="min-w-0 flex-1 rounded-xl border border-input bg-background/55 px-3 py-2 text-sm text-foreground outline-none placeholder:text-muted-foreground focus-visible:ring-2 focus-visible:ring-ring"
+            />
+            <GlassButton
+              material="tinted"
+              size="md"
+              disabled={!hasProject || busy || librarySaving || !libraryToken}
+              onClick={() => void saveProjectToLibrary()}
+              className="bg-primary/75 text-primary-foreground"
+            >
+              {librarySaving ? "Saqlanmoqda…" : currentProject?.savedId ? "Yangilash" : "Saqlash"}
+            </GlassButton>
+          </div>
+          {libraryError && <p role="alert" className="mt-3 text-sm text-destructive">{libraryError}</p>}
+          {libraryNotice && <p role="status" aria-live="polite" className="mt-3 text-sm text-success">{libraryNotice}</p>}
+          {libraryLoading ? (
+            <p className="mt-4 text-sm text-muted-foreground">Loyihalar yuklanmoqda…</p>
+          ) : savedProjects.length === 0 ? (
+            <p className="mt-4 text-sm text-muted-foreground">Hali saqlangan loyiha yo‘q. Qo‘shiqni yuklab, nom bering va saqlang.</p>
+          ) : (
+            <ul className="mt-3 divide-y divide-border">
+              {savedProjects.map((saved) => (
+                <li key={saved.id} className="flex items-center gap-2 py-3 first:pt-1 last:pb-1">
+                  <button
+                    type="button"
+                    disabled={busy || librarySaving || loadingSavedProjectId !== null}
+                    onClick={() => void openSavedProject(saved.id)}
+                    className="min-w-0 flex-1 text-left disabled:cursor-wait disabled:opacity-60"
+                  >
+                    <span className="block truncate text-sm font-medium">
+                      {loadingSavedProjectId === saved.id ? "Ochilyapti…" : saved.title}
+                    </span>
+                    <span className="mt-0.5 block truncate text-xs text-muted-foreground">
+                      {saved.sourceFileName}{saved.backgroundFileName ? ` · ${saved.backgroundFileName}` : ""}
+                    </span>
+                    <span className="mt-0.5 block text-[10px] text-muted-foreground">
+                      {new Date(saved.updatedAt).toLocaleDateString("uz-UZ")}
+                    </span>
+                  </button>
+                  <GlassButton
+                    material="clear"
+                    size="sm"
+                    disabled={
+                      librarySaving || deletingSavedProjectId !== null || loadingSavedProjectId !== null
+                    }
+                    onClick={() => void deleteProjectFromLibrary(saved.id)}
+                    className="border border-white/15 bg-white/10 text-foreground"
+                  >
+                    {deletingSavedProjectId === saved.id ? (
+                      <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />
+                    ) : (
+                      <Trash2 className="size-3.5" aria-hidden="true" />
+                    )}
+                    O‘chirish
+                  </GlassButton>
+                </li>
+              ))}
+            </ul>
+          )}
+        </section>
+      )}
+
+      <video
+        ref={backgroundVideoRef}
+        src={background?.kind === "video" ? background.url : undefined}
+        muted
+        playsInline
+        preload="auto"
+        aria-hidden="true"
+        tabIndex={-1}
+        className="pointer-events-none fixed size-px opacity-0"
+      />
+
       <nav aria-label="Yaratish bosqichlari" className="grid grid-cols-3 gap-2">
         {FLOW_STAGES.map((item, index) => {
           const locked = item.id !== "upload" && !hasProject;
@@ -1464,14 +1964,14 @@ export function Studio({ status }: { status: StudioStatus }) {
             <input
               ref={backgroundInputRef}
               type="file"
-              accept="image/*"
+              accept="image/*,video/mp4,video/webm,video/quicktime,.mp4,.webm,.mov"
               className="sr-only"
-              aria-label="Video uchun orqa fon rasmi"
-              disabled={busy || !allowed || backgroundLoading}
+              aria-label="Video uchun orqa fon rasmi yoki video"
+              disabled={busy || librarySaving || !allowed || backgroundLoading}
               onChange={(event) => {
                 const file = event.target.files?.[0];
                 event.target.value = "";
-                if (file) chooseBackground(file);
+                if (file) void chooseBackground(file);
               }}
             />
             <div className="flex items-center gap-3">
@@ -1482,7 +1982,11 @@ export function Studio({ status }: { status: StudioStatus }) {
                     aspectRatio: `${selectedLayout.aspectWidth} / ${selectedLayout.aspectHeight}`,
                   }}
                 >
-                  <img src={background.url} alt="" className="absolute inset-0 size-full object-cover" />
+                  {background.kind === "video" ? (
+                    <video src={background.url} autoPlay loop muted playsInline className="absolute inset-0 size-full object-cover" />
+                  ) : (
+                    <img src={background.url} alt="" className="absolute inset-0 size-full object-cover" />
+                  )}
                   <span className="absolute inset-0 bg-gradient-to-b from-black/35 via-black/55 to-black/75" />
                   <span
                     className="relative line-clamp-3 w-full px-1 font-semibold leading-tight"
@@ -1502,24 +2006,28 @@ export function Studio({ status }: { status: StudioStatus }) {
                 </div>
               )}
               <div className="min-w-0 flex-1">
-                <p className="text-sm font-medium">Fon rasmi <span className="text-xs font-normal text-muted-foreground">· ixtiyoriy</span></p>
+                <p className="text-sm font-medium">Fon <span className="text-xs font-normal text-muted-foreground">· ixtiyoriy</span></p>
                 <p className="mt-0.5 truncate text-xs text-muted-foreground">
-                  {backgroundLoading ? "Rasm yuklanmoqda…" : background?.fileName ?? "JPG, PNG · 20 MB gacha"}
+                  {backgroundLoading ? "Fon yuklanmoqda…" : background?.fileName ?? "Rasm 20 MB yoki video 49 MB gacha"}
                 </p>
                 <div className="mt-2 flex flex-wrap gap-2">
                   <button
                     type="button"
-                    disabled={busy || !allowed || backgroundLoading}
+                    disabled={busy || librarySaving || !allowed || backgroundLoading}
                     onClick={() => backgroundInputRef.current?.click()}
                     className="inline-flex items-center gap-1.5 rounded-lg border border-border px-3 py-1.5 text-xs font-medium transition hover:bg-accent disabled:opacity-60"
                   >
-                    <ImagePlus className="size-3.5" aria-hidden="true" />
-                    {background ? "Rasmni almashtirish" : "Rasm tanlash"}
+                    {background?.kind === "video" ? (
+                      <Film className="size-3.5" aria-hidden="true" />
+                    ) : (
+                      <ImagePlus className="size-3.5" aria-hidden="true" />
+                    )}
+                    {background ? "Fon faylini almashtirish" : "Rasm yoki video tanlash"}
                   </button>
                   {background && (
                     <button
                       type="button"
-                      disabled={busy}
+                      disabled={busy || librarySaving || !allowed}
                       onClick={removeBackground}
                       className="inline-flex items-center gap-1.5 rounded-lg border border-border px-3 py-1.5 text-xs font-medium transition hover:bg-accent disabled:opacity-60"
                     >
@@ -1570,9 +2078,18 @@ export function Studio({ status }: { status: StudioStatus }) {
                 backgroundColor: previewTheme.background,
               }}
             >
-              {sequenceBackground && (
+              {sequenceBackground && (sequenceBackground.kind === "video" ? (
+                <video
+                  src={sequenceBackground.url}
+                  autoPlay
+                  loop
+                  muted
+                  playsInline
+                  className="absolute inset-0 size-full object-cover"
+                />
+              ) : (
                 <img src={sequenceBackground.url} alt="" className="absolute inset-0 size-full object-cover" />
-              )}
+              ))}
               {(sequencePosition.kind === "lyrics" || sequenceBackground) && (
                 <span className="absolute inset-0 bg-gradient-to-b from-black/40 via-black/60 to-black/80" />
               )}
@@ -1826,13 +2343,14 @@ export function Studio({ status }: { status: StudioStatus }) {
                     Sozlamalar o‘zgardi. Qayta yaratish kerak.
                   </p>
                 )}
-                <button
-                  type="button"
-                  disabled={busy}
+                <GlassButton
+                  material="tinted"
+                  size="lg"
+                  disabled={busy || librarySaving}
                   onClick={() => {
                     if (currentProject) void render(currentProject, quality, theme);
                   }}
-                  className="btn-primary flex w-full items-center justify-center gap-2 rounded-xl px-4 py-3.5 text-sm font-semibold disabled:cursor-not-allowed disabled:opacity-60"
+                  className="btn-primary w-full rounded-xl text-sm font-semibold disabled:cursor-not-allowed disabled:opacity-60"
                 >
                   {busy ? (
                     <Loader2 className="size-4 animate-spin" aria-hidden="true" />
@@ -1840,7 +2358,7 @@ export function Studio({ status }: { status: StudioStatus }) {
                     <RefreshCw className="size-4" aria-hidden="true" />
                   )}
                   {busy ? "Video yaratilmoqda…" : result ? "Qayta yaratish" : "Videoni yaratish"}
-                </button>
+                </GlassButton>
               </section>
             )}
           </div>
@@ -2001,13 +2519,16 @@ export function Studio({ status }: { status: StudioStatus }) {
               )}
             </div>
           )}
-          <a
-            href={result.url}
-            download={result.fileName}
-            className="btn-primary mt-4 flex w-full items-center justify-center gap-2 rounded-xl px-4 py-3.5 text-base font-semibold"
+          <GlassButton
+            asChild
+            material="tinted"
+            size="lg"
+            className="btn-primary mt-4 w-full rounded-xl px-4 text-base font-semibold"
           >
-            <Download className="size-5" aria-hidden="true" /> MP4 yuklab olish
-          </a>
+            <a href={result.url} download={result.fileName} className="justify-center">
+              <Download className="size-5" aria-hidden="true" /> MP4 yuklab olish
+            </a>
+          </GlassButton>
           <p className="mt-2 text-center text-xs text-muted-foreground">
             {initData
               ? "Tayyor video bot chatiga avtomatik yuboriladi; yuborish holati quyida ko‘rinadi."

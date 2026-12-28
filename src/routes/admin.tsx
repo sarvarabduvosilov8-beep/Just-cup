@@ -3,6 +3,7 @@ import { Link, createFileRoute, type ErrorComponentProps } from "@tanstack/react
 import { useServerFn } from "@tanstack/react-start";
 import { useEffect, useState } from "react";
 import { Brand } from "@/components/studio/Brand";
+import { GlassButton } from "@/components/liquid-glass/glass-button";
 import { adminLogin, adminLogout, configureTelegramBot, getAdminOverview } from "@/lib/studio.functions";
 import { studioStatusQuery } from "@/lib/studio/status-query";
 
@@ -77,23 +78,29 @@ function Admin() {
               <p className="mt-1 text-sm text-muted-foreground">
                 Kunlik limit yo‘q — cheksiz video yaratib, eksport qilishingiz mumkin.
               </p>
-              <Link
-                to="/"
-                className="btn-primary mt-4 block rounded-xl px-4 py-3 text-center text-sm font-semibold"
+              <GlassButton
+                asChild
+                material="tinted"
+                size="lg"
+                className="btn-primary mt-4 w-full rounded-xl text-sm font-semibold"
               >
-                Studiyaga o‘tish
-              </Link>
+                <Link to="/" className="justify-center">
+                  Studiyaga o‘tish
+                </Link>
+              </GlassButton>
 
               <div className="mt-5 border-t border-border pt-5">
                 <div className="flex items-center justify-between gap-3">
                   <h2 className="text-sm font-semibold">Oxirgi 7 kun</h2>
-                  <button
-                    type="button"
+                  <GlassButton
+                    material="clear"
+                    size="sm"
+                    pull={false}
                     onClick={() => void overview.refetch()}
-                    className="text-xs text-muted-foreground underline underline-offset-4"
+                    className="rounded-lg px-3 text-xs font-medium text-muted-foreground"
                   >
                     Yangilash
-                  </button>
+                  </GlassButton>
                 </div>
                 {overview.isPending ? (
                   <p className="mt-3 text-sm text-muted-foreground">Statistika yuklanmoqda…</p>
@@ -139,14 +146,15 @@ function Admin() {
                 <p className="mt-1 text-sm text-muted-foreground">
                   Webhook va bot buyruqlari serverdagi maxfiy kalitlar orqali sozlanadi.
                 </p>
-                <button
-                  type="button"
+                <GlassButton
+                  material="tinted"
+                  size="lg"
                   onClick={() => telegramSetup.mutate()}
                   disabled={telegramSetup.isPending}
-                  className="btn-primary mt-3 w-full rounded-xl px-4 py-3 text-sm font-semibold disabled:opacity-60"
+                  className="btn-primary mt-3 w-full rounded-xl text-sm font-semibold disabled:opacity-60"
                 >
                   {telegramSetup.isPending ? "Telegram sozlanmoqda…" : "Telegram botni sozlash"}
-                </button>
+                </GlassButton>
                 {telegramSetup.data && (
                   <p role="status" className="mt-3 text-sm" aria-live="polite">
                     {telegramSetup.data.ok
@@ -162,14 +170,16 @@ function Admin() {
                   </p>
                 )}
               </div>
-              <button
-                type="button"
+              <GlassButton
+                material="clear"
+                size="md"
+                pull={false}
                 onClick={() => logout.mutate()}
                 disabled={logout.isPending}
-                className="mt-5 w-full rounded-xl px-4 py-3 text-sm font-medium text-muted-foreground transition hover:text-foreground disabled:opacity-60"
+                className="mt-5 w-full rounded-xl text-sm font-medium text-muted-foreground hover:text-foreground"
               >
                 Chiqish
-              </button>
+              </GlassButton>
             </>
           ) : (
             <form
@@ -196,13 +206,15 @@ function Admin() {
                   {error}
                 </p>
               )}
-              <button
+              <GlassButton
                 type="submit"
+                material="tinted"
+                size="lg"
                 disabled={login.isPending || !ready}
-                className="btn-primary rounded-xl px-4 py-3 text-sm font-semibold disabled:opacity-60"
+                className="btn-primary w-full rounded-xl text-sm font-semibold disabled:opacity-60"
               >
                 {login.isPending ? "Tekshirilmoqda…" : "Kirish"}
-              </button>
+              </GlassButton>
             </form>
           )}
         </section>

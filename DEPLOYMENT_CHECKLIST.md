@@ -33,10 +33,10 @@ Copy the generated statement into the Neon SQL Editor. This preserves today's fr
 
 ## 3. Connect private Vercel Blob
 
-1. In the same Vercel project, open **Storage → Create → Blob** and create a **Private** store.
-2. Connect the store to the existing JustCup project for Preview and Production.
-3. Vercel supplies `BLOB_STORE_ID` and its short-lived OIDC credentials automatically. The code uses signed, size-limited upload URLs so audio and MP4 bytes go directly from the browser to Blob, not through a Vercel Function.
-4. For local development outside Vercel, use a server-only `BLOB_READ_WRITE_TOKEN`; it is optional on Vercel when the store is connected.
+1. Use the existing private `justcup-blob` store; do not create a second store.
+2. Confirm it remains connected to the existing JustCup project for Preview and Production.
+3. Vercel supplies `BLOB_STORE_ID` and its short-lived OIDC credentials automatically. The code uses signed, size-limited upload URLs so media bytes go directly from the browser to private Blob, not through a Vercel Function.
+4. Saved project assets remain private and do not expire; temporary media keeps its one-day TTL. For local development outside Vercel, use a server-only `BLOB_READ_WRITE_TOKEN`; it is optional on Vercel when the store is connected.
 
 Temporary objects are private, limited to one-use paths and allowed MIME types, deleted after processing, and given a one-day expiry as a cleanup backstop.
 

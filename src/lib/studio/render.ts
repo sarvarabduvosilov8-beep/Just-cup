@@ -43,6 +43,7 @@ export type RenderOptions = {
   signal?: AbortSignal;
   theme?: ThemeId;
   backgroundImage?: HTMLImageElement | null;
+  backgroundVideo?: HTMLVideoElement | null;
   lyricStyle?: LyricStyle;
   videoCards?: VideoCards;
   videoTransition?: VideoCardTransition;
@@ -84,25 +85,38 @@ function makeGrain(): HTMLCanvasElement {
   return canvas;
 }
 
-function prepareBackgroundImage(image: HTMLImageElement, width: number, height: number): HTMLCanvasElement {
-  if (!image.naturalWidth || !image.naturalHeight) {
-    throw new StudioError("Orqa fon rasmini ochib bo‘lmadi.", "Rasmning o‘lchami aniqlanmadi");
+type BackgroundFrameSource = HTMLImageElement | HTMLVideoElement;
+
+function drawBackgroundMedia(
+  ctx: CanvasRenderingContext2D,
+  media: BackgroundFrameSource,
+  width: number,
+  height: number,
+): void {
+  const sourceWidth = media instanceof HTMLVideoElement ? media.videoWidth : media.naturalWidth;
+  const sourceHeight = media instanceof HTMLVideoElement ? media.videoHeight : media.naturalHeight;
+  if (!sourceWidth || !sourceHeight) {
+    throw new StudioError("Orqa fonni ochib bo‘lmadi.", "Media o‘lchami aniqlanmadi");
   }
-  const canvas = document.createElement("canvas");
-  canvas.width = width;
-  canvas.height = height;
-  const ctx = canvas.getContext("2d");
-  if (!ctx) throw new StudioError("Brauzer video chizishni qo‘llab-quvvatlamadi.", "canvas 2d context yo‘q");
-  const scale = Math.max(width / image.naturalWidth, height / image.naturalHeight);
-  const drawWidth = image.naturalWidth * scale;
-  const drawHeight = image.naturalHeight * scale;
-  ctx.drawImage(image, (width - drawWidth) / 2, (height - drawHeight) / 2, drawWidth, drawHeight);
+  const scale = Math.max(width / sourceWidth, height / sourceHeight);
+  const drawWidth = sourceWidth * scale;
+  const drawHeight = sourceHeight * scale;
+  ctx.drawImage(media, (width - drawWidth) / 2, (height - drawHeight) / 2, drawWidth, drawHeight);
   const overlay = ctx.createLinearGradient(0, 0, 0, height);
   overlay.addColorStop(0, "rgba(5, 7, 13, 0.4)");
   overlay.addColorStop(0.55, "rgba(5, 7, 13, 0.62)");
   overlay.addColorStop(1, "rgba(5, 7, 13, 0.78)");
   ctx.fillStyle = overlay;
   ctx.fillRect(0, 0, width, height);
+}
+
+function prepareBackgroundImage(image: HTMLImageElement, width: number, height: number): HTMLCanvasElement {
+  const canvas = document.createElement("canvas");
+  canvas.width = width;
+  canvas.height = height;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) throw new StudioError("Brauzer video chizishni qo‘llab-quvvatlamadi.", "canvas 2d context yo‘q");
+  drawBackgroundMedia(ctx, image, width, height);
   return canvas;
 }
 
@@ -117,7 +131,7 @@ function createVideoCardPainter(
   card: VideoCard,
   title: string,
   themeId: ThemeId,
-  backgroundImage: HTMLImageElement | null,
+  backgroundMedia: BackgroundFrameSource | null,
   lyricStyle: LyricStyle,
 ) {
   const context = canvas.getContext("2d", { alpha: false });
@@ -127,9 +141,11 @@ function createVideoCardPainter(
   const H = canvas.height;
   const theme = getTheme(themeId);
   const u = Math.min(W, H) / 720;
-  const photoBackground = card.background === "photo" && backgroundImage
-    ? prepareBackgroundImage(backgroundImage, W, H)
+  const selectedBackground = card.background === "photo" ? backgroundMedia : null;
+  const photoBackground = selectedBackground && !(selectedBackground instanceof HTMLVideoElement)
+    ? prepareBackgroundImage(selectedBackground, W, H)
     : null;
+  const videoBackground = selectedBackground instanceof HTMLVideoElement ? selectedBackground : null;
   const maxWidth = W * 0.82;
   const fontFamily = getLyricFontFamily(lyricStyle.font);
   const sizeScale = lyricStyle.size / 100;
@@ -188,6 +204,8 @@ function createVideoCardPainter(
     ctx.globalCompositeOperation = "source-over";
     if (photoBackground) {
       ctx.drawImage(photoBackground, 0, 0);
+    } else if (videoBackground) {
+      drawBackgroundMedia(ctx, videoBackground, W, H);
     } else {
       ctx.fillStyle = theme.background;
       ctx.fillRect(0, 0, W, H);
@@ -229,7 +247,7 @@ function createPainter(
   duration: number,
   themeId: ThemeId,
   audio: AudioBuffer,
-  backgroundImage: HTMLImageElement | null,
+  backgroundMedia: BackgroundFrameSource | null,
   lyricStyle: LyricStyle,
   showDefaultOutroCard: boolean,
 ) {
@@ -240,7 +258,10 @@ function createPainter(
   const ctx: CanvasRenderingContext2D = context;
   const W = canvas.width;
   const H = canvas.height;
-  const photoBackground = backgroundImage ? prepareBackgroundImage(backgroundImage, W, H) : null;
+  const photoBackground = backgroundMedia && !(backgroundMedia instanceof HTMLVideoElement)
+    ? prepareBackgroundImage(backgroundMedia, W, H)
+    : null;
+  const videoBackground = backgroundMedia instanceof HTMLVideoElement ? backgroundMedia : null;
   const u = Math.min(W, H) / 720;
   const sizeScale = lyricStyle.size / 100;
   const baseFont = 62 * u;
@@ -374,6 +395,8 @@ function createPainter(
   function paintBackground() {
     if (photoBackground) {
       ctx.drawImage(photoBackground, 0, 0);
+    } else if (videoBackground) {
+      drawBackgroundMedia(ctx, videoBackground, W, H);
     } else {
       ctx.fillStyle = theme.background;
       ctx.fillRect(0, 0, W, H);
@@ -662,6 +685,61 @@ function silenceAudio(duration: number, channels: number, sampleRate: number): A
   return length > 0 ? new AudioBuffer({ length, numberOfChannels: channels, sampleRate }) : null;
 }
 
+async function waitForVideoFrame(video: HTMLVideoElement): Promise<void> {
+  if (video.readyState >= 2 && video.videoWidth > 0 && video.videoHeight > 0) return;
+  await new Promise<void>((resolve, reject) => {
+    const cleanup = () => {
+      video.removeEventListener("loadeddata", onLoaded);
+      video.removeEventListener("error", onError);
+    };
+    const onLoaded = () => {
+      cleanup();
+      resolve();
+    };
+    const onError = () => {
+      cleanup();
+      reject(new StudioError("Fon videosini ochib bo‘lmadi.", "Video dekoderi xatolik qaytardi"));
+    };
+    video.addEventListener("loadeddata", onLoaded, { once: true });
+    video.addEventListener("error", onError, { once: true });
+    video.load();
+  });
+  if (!video.videoWidth || !video.videoHeight) {
+    throw new StudioError("Fon videosini ochib bo‘lmadi.", "Video o‘lchami aniqlanmadi");
+  }
+}
+
+async function seekBackgroundVideo(video: HTMLVideoElement, time: number): Promise<void> {
+  const duration = video.duration;
+  if (!Number.isFinite(duration) || duration <= 0) {
+    throw new StudioError("Fon videosining davomiyligini aniqlab bo‘lmadi.");
+  }
+  const target = time % duration;
+  if (Math.abs(video.currentTime - target) < 0.001 && video.readyState >= 2) return;
+  await new Promise<void>((resolve, reject) => {
+    const cleanup = () => {
+      video.removeEventListener("seeked", onSeeked);
+      video.removeEventListener("error", onError);
+    };
+    const onSeeked = () => {
+      cleanup();
+      resolve();
+    };
+    const onError = () => {
+      cleanup();
+      reject(new StudioError("Fon videosini o‘qishda xatolik yuz berdi."));
+    };
+    video.addEventListener("seeked", onSeeked, { once: true });
+    video.addEventListener("error", onError, { once: true });
+    try {
+      video.currentTime = target;
+    } catch (error) {
+      cleanup();
+      reject(error);
+    }
+  });
+}
+
 export async function renderVideo(options: RenderOptions): Promise<Blob> {
   const { audio, width, height, bitrate, onProgress, signal } = options;
   if (typeof VideoEncoder === "undefined") {
@@ -710,6 +788,12 @@ export async function renderVideo(options: RenderOptions): Promise<Blob> {
   const closingDuration = closingFrames / FPS;
   const themeId = options.theme ?? DEFAULT_THEME;
   const backgroundImage = options.backgroundImage ?? null;
+  const backgroundVideo = options.backgroundVideo ?? null;
+  if (backgroundVideo) {
+    backgroundVideo.pause();
+    await waitForVideoFrame(backgroundVideo);
+  }
+  const backgroundMedia = backgroundVideo ?? backgroundImage;
   const paint = createPainter(
     canvas,
     options.lines,
@@ -717,15 +801,15 @@ export async function renderVideo(options: RenderOptions): Promise<Blob> {
     audio.duration,
     themeId,
     audio,
-    backgroundImage,
+    backgroundMedia,
     lyricStyle,
     !videoCards.closing.enabled,
   );
   const paintOpeningCard = videoCards.opening.enabled
-    ? createVideoCardPainter(canvas, videoCards.opening, options.title, themeId, backgroundImage, lyricStyle)
+    ? createVideoCardPainter(canvas, videoCards.opening, options.title, themeId, backgroundMedia, lyricStyle)
     : null;
   const paintClosingCard = videoCards.closing.enabled
-    ? createVideoCardPainter(canvas, videoCards.closing, options.title, themeId, backgroundImage, lyricStyle)
+    ? createVideoCardPainter(canvas, videoCards.closing, options.title, themeId, backgroundMedia, lyricStyle)
     : null;
   const frameContext = canvas.getContext("2d");
   if (!frameContext) throw new StudioError("Brauzer video chizishni qo‘llab-quvvatlamadi.", "canvas 2d context yo‘q");
@@ -745,6 +829,7 @@ export async function renderVideo(options: RenderOptions): Promise<Blob> {
     let audioPos = 0;
     for (let frame = 0; frame < frames; frame++) {
       if (signal?.aborted) throw new DOMException("Bekor qilindi", "AbortError");
+      if (backgroundVideo) await seekBackgroundVideo(backgroundVideo, frame / FPS);
       const lyricFrame = frame - openingFrames;
       const isLyricFrame = lyricFrame >= 0 && lyricFrame < lyricFrames;
       if (isLyricFrame && lyricFrame % FPS === 0 && audioPos < audio.length) {

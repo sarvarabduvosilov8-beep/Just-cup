@@ -1,4 +1,14 @@
-import { date, integer, pgTable, primaryKey, text, timestamp } from "drizzle-orm/pg-core";
+import {
+  date,
+  index,
+  integer,
+  jsonb,
+  pgTable,
+  primaryKey,
+  text,
+  timestamp,
+  uuid,
+} from "drizzle-orm/pg-core";
 
 export const dailyUsage = pgTable(
   "daily_usage",
@@ -9,4 +19,29 @@ export const dailyUsage = pgTable(
     updatedAt: timestamp("updated_at", { withTimezone: true, mode: "string" }).notNull().defaultNow(),
   },
   (table) => [primaryKey({ columns: [table.visitorKey, table.day] })],
+);
+
+
+
+export const studioProjects = pgTable(
+  "studio_projects",
+  {
+    id: uuid("id").primaryKey(),
+    ownerKey: text("owner_key").notNull(),
+    title: text("title").notNull(),
+    sourceFileName: text("source_file_name").notNull(),
+    audioPath: text("audio_path").notNull(),
+    backgroundPath: text("background_path"),
+    backgroundKind: text("background_kind"),
+    backgroundFileName: text("background_file_name"),
+    lines: jsonb("lines").notNull(),
+    settings: jsonb("settings").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "string" })
+      .notNull()
+      .defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true, mode: "string" })
+      .notNull()
+      .defaultNow(),
+  },
+  (table) => [index("studio_projects_owner_updated_idx").on(table.ownerKey, table.updatedAt)],
 );

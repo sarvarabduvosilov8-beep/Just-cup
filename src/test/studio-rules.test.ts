@@ -1,6 +1,13 @@
 import { describe, expect, it } from "vitest";
 import { buildCodeLines, shiftCodeLineStart } from "@/lib/studio/code-lines";
 import {
+  getStudioLibraryToken,
+  STUDIO_LIBRARY_TOKEN_KEY,
+  createProjectAssetInputSchema,
+  saveStudioProjectSchema,
+  savedProjectSettingsSchema,
+} from "@/lib/studio/saved-projects";
+import {
   applySongFadeToSamples,
   AUDIO_FADE_DURATION_MAX,
   DEFAULT_AUDIO_FADE_DURATION,
@@ -431,5 +438,79 @@ describe("Telegram bot command and file identifiers", () => {
     );
     const button = reply?.reply_markup?.inline_keyboard[0]?.[0];
     expect(button && "web_app" in button ? button.web_app.url : "").toContain("tgfile=file%2Bid%3Dwith%2Fchars_123");
+  });
+});
+
+
+
+describe("saved studio project library", () => {
+  it("creates one random library token per browser storage and reuses it", () => {
+    const values = new Map<string, string>();
+    const storage: Pick<Storage, "getItem" | "setItem"> = {
+      getItem: (key) => values.get(key) ?? null,
+      setItem: (key, value) => values.set(key, value),
+    };
+
+    const token = getStudioLibraryToken(storage);
+
+    expect(token).toMatch(/^[0-9a-f]{64}$/);
+    expect(values.get(STUDIO_LIBRARY_TOKEN_KEY)).toBe(token);
+    expect(getStudioLibraryToken(storage)).toBe(token);
+  });
+
+  it("accepts valid saved settings and optional image or video backgrounds", () => {
+    const base = {
+      ownerToken: "a".repeat(64),
+      id: crypto.randomUUID(),
+      title: "Saved song",
+      sourceFileName: "song.mp3",
+      audioPath: `projects/${"b".repeat(64)}/${crypto.randomUUID()}/audio-${crypto.randomUUID()}`,
+      lines: buildCodeLines([{ text: "hello", start: 0, end: 0.3 }]),
+      settings: {
+        quality: "1080p",
+        layout: DEFAULT_EXPORT_LAYOUT,
+        theme: "neon-red",
+        lyricStyle: DEFAULT_LYRIC_STYLE,
+        videoCards: DEFAULT_VIDEO_CARDS,
+        videoTransition: DEFAULT_VIDEO_CARD_TRANSITION,
+        audioFadeInDuration: DEFAULT_AUDIO_FADE_DURATION,
+        audioFadeOutDuration: DEFAULT_AUDIO_FADE_DURATION,
+      },
+    };
+
+    expect(savedProjectSettingsSchema.safeParse(base.settings).success).toBe(true);
+    expect(saveStudioProjectSchema.safeParse({ ...base, background: null }).success).toBe(true);
+    for (const kind of ["image", "video"] as const) {
+      expect(
+        saveStudioProjectSchema.safeParse({
+          ...base,
+          background: {
+            kind,
+            path: `projects/${"b".repeat(64)}/${base.id}/background-${crypto.randomUUID()}`,
+            fileName: kind === "image" ? "cover.jpg" : "loop.mp4",
+          },
+        }).success,
+      ).toBe(true);
+    }
+  });
+
+  it("rejects invalid asset-kind combinations and malformed owner tokens", () => {
+    const common = {
+      ownerToken: "a".repeat(64),
+      id: crypto.randomUUID(),
+      fileName: "cover.jpg",
+      contentType: "image/jpeg",
+      size: 1024,
+    };
+
+    expect(
+      createProjectAssetInputSchema.safeParse({ ...common, asset: "background", kind: "image" }).success,
+    ).toBe(true);
+    expect(
+      createProjectAssetInputSchema.safeParse({ ...common, asset: "background", kind: "audio" }).success,
+    ).toBe(false);
+    expect(
+      createProjectAssetInputSchema.safeParse({ ...common, ownerToken: "not-a-token", asset: "audio", kind: "audio" }).success,
+    ).toBe(false);
   });
 });
