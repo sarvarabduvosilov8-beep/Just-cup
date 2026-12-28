@@ -94,6 +94,10 @@ export function PreviewTransformOverlay({
   const posY = transform?.y;
   const scale = transform?.scale;
   const rotation = transform?.rotation;
+  const shapeWidth = layer && layer.kind === "shape" ? layer.width : 0;
+  const shapeHeight = layer && layer.kind === "shape" ? layer.height : 0;
+  const textValue = layer && layer.kind === "text" ? layer.text : "";
+  const textFontSize = layer && layer.kind === "text" ? layer.style.fontSize : 0;
 
   useEffect(() => {
     const container = containerRef.current;
@@ -171,12 +175,13 @@ export function PreviewTransformOverlay({
       container.innerHTML = "";
     };
   }, [
+    layer,
     layer?.id,
     layer?.kind,
-    layer?.kind === "shape" ? layer.width : 0,
-    layer?.kind === "shape" ? layer.height : 0,
-    layer?.kind === "text" ? layer.text : "",
-    layer?.kind === "text" ? layer.style.fontSize : 0,
+    shapeWidth,
+    shapeHeight,
+    textValue,
+    textFontSize,
     width,
     height,
     anchorX,
@@ -185,7 +190,6 @@ export function PreviewTransformOverlay({
     posY,
     scale,
     rotation,
-    layer,
   ]);
 
   if (!layer || layer.kind === "audio") {
