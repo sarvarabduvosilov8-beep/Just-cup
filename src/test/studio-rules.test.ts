@@ -7,6 +7,7 @@ import {
   createProjectAssetInputSchema,
   saveStudioProjectSchema,
   savedProjectSettingsSchema,
+  saveTextVideoInputSchema,
 } from "@/lib/studio/saved-projects";
 import {
   applySongFadeToSamples,
@@ -550,6 +551,24 @@ describe("saved studio project library", () => {
         }).success,
       ).toBe(true);
     }
+  });
+
+  it("accepts standalone text-video records and requires an MP4 within the library size limit", () => {
+    const id = crypto.randomUUID();
+    const base = {
+      ownerToken: "a".repeat(64),
+      id,
+      title: "Caption video",
+      path: `projects/${"b".repeat(64)}/${id}/render-${crypto.randomUUID()}`,
+      fileName: "caption.mp4",
+      size: 1024,
+    };
+
+    expect(saveTextVideoInputSchema.safeParse(base).success).toBe(true);
+    expect(saveTextVideoInputSchema.safeParse({ ...base, fileName: "caption.webm" }).success).toBe(false);
+    expect(
+      saveTextVideoInputSchema.safeParse({ ...base, size: MAX_SAVED_RENDER_VIDEO_BYTES + 1 }).success,
+    ).toBe(false);
   });
 
   it("rejects invalid asset-kind combinations and malformed owner tokens", () => {

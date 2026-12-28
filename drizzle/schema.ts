@@ -48,3 +48,22 @@ export const studioProjects = pgTable(
   },
   (table) => [index("studio_projects_owner_updated_idx").on(table.ownerKey, table.updatedAt)],
 );
+
+export const studioTextVideos = pgTable(
+  "studio_text_videos",
+  {
+    id: uuid("id").primaryKey(),
+    ownerKey: text("owner_key").notNull(),
+    title: text("title").notNull(),
+    renderPath: text("render_path").notNull(),
+    renderFileName: text("render_file_name").notNull(),
+    renderSize: integer("render_size").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "string" })
+      .notNull()
+      .defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true, mode: "string" })
+      .notNull()
+      .defaultNow(),
+  },
+  (table) => [index("studio_text_videos_owner_updated_idx").on(table.ownerKey, table.updatedAt)],
+);

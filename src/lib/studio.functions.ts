@@ -5,17 +5,21 @@ import {
   cleanupUncommittedProjectAssets,
   createSavedProjectAssetPath,
   deleteSavedProject,
+  deleteSavedTextVideo,
   getSavedProjectVideoPreview,
+  getSavedTextVideoPreview,
   listSavedProjects,
   loadSavedProject,
   saveProject,
   saveRenderedProject,
+  saveTextVideo,
 } from "./studio/projects.server";
 import {
   cleanupSavedProjectAssetsInputSchema,
   createProjectAssetInputSchema,
   saveRenderedProjectInputSchema,
   saveStudioProjectSchema,
+  saveTextVideoInputSchema,
   savedProjectIdInputSchema,
 } from "./studio/saved-projects";
 import { DAILY_LIMIT, type StudioStatus } from "./studio/limits";
@@ -173,3 +177,15 @@ export const deleteSavedStudioProject = createServerFn({ method: "POST" })
 export const cleanupSavedStudioProjectAssets = createServerFn({ method: "POST" })
   .inputValidator((data: unknown) => cleanupSavedProjectAssetsInputSchema.parse(data))
   .handler(async ({ data }) => cleanupUncommittedProjectAssets(data));
+
+export const saveSavedStudioTextVideo = createServerFn({ method: "POST" })
+  .inputValidator((data: unknown) => saveTextVideoInputSchema.parse(data))
+  .handler(async ({ data }) => saveTextVideo(data));
+
+export const getSavedStudioTextVideoPreview = createServerFn({ method: "POST" })
+  .inputValidator((data: unknown) => savedProjectIdInputSchema.parse(data))
+  .handler(async ({ data }) => getSavedTextVideoPreview(data));
+
+export const deleteSavedStudioTextVideo = createServerFn({ method: "POST" })
+  .inputValidator((data: unknown) => savedProjectIdInputSchema.parse(data))
+  .handler(async ({ data }) => deleteSavedTextVideo(data));

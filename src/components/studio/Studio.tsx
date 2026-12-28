@@ -26,8 +26,10 @@ import {
   createMediaUpload,
   createSavedProjectAssetUploadPath,
   deleteSavedStudioProject,
+  deleteSavedStudioTextVideo,
   deleteTempMedia,
   getSavedStudioProjectVideoPreview,
+  getSavedStudioTextVideoPreview,
   getSavedStudioProjects,
   loadSavedStudioProject,
   saveRenderedStudioProject,
@@ -333,9 +335,11 @@ function SongStudio({ status }: { status: StudioStatus }) {
   const createUploadFn = useServerFn(createMediaUpload);
   const requestSavedAssetPathFn = useServerFn(createSavedProjectAssetUploadPath);
   const deleteSavedProjectFn = useServerFn(deleteSavedStudioProject);
+  const deleteSavedTextVideoFn = useServerFn(deleteSavedStudioTextVideo);
   const getSavedProjectsFn = useServerFn(getSavedStudioProjects);
   const loadSavedProjectFn = useServerFn(loadSavedStudioProject);
   const getSavedVideoPreviewFn = useServerFn(getSavedStudioProjectVideoPreview);
+  const getSavedTextVideoPreviewFn = useServerFn(getSavedStudioTextVideoPreview);
   const saveSavedProjectFn = useServerFn(saveStudioProject);
   const saveSavedProjectRenderFn = useServerFn(saveRenderedStudioProject);
   const sendSavedProjectVideoFn = useServerFn(sendSavedStudioProjectVideo);
@@ -785,7 +789,12 @@ function SongStudio({ status }: { status: StudioStatus }) {
     setSavedVideoPreview(null);
 
     try {
-      const preview = await getSavedVideoPreviewFn({ data: { ownerToken, id } });
+      const saved = savedProjects.find((project) => project.id === id);
+      if (!saved) throw new Error("Loyiha kutubxonada topilmadi.");
+      const preview =
+        saved.kind === "text"
+          ? await getSavedTextVideoPreviewFn({ data: { ownerToken, id } })
+          : await getSavedVideoPreviewFn({ data: { ownerToken, id } });
       setSavedVideoPreview({ ...preview, id });
       requestAnimationFrame(() =>
         document.getElementById(`saved-video-preview-${id}`)?.scrollIntoView({ behavior: "smooth", block: "nearest" }),
@@ -824,8 +833,13 @@ function SongStudio({ status }: { status: StudioStatus }) {
     setLibraryNotice(null);
 
     try {
-      await deleteSavedProjectFn({ data: { ownerToken, id } });
-      setSavedProjects((current) => current.filter((saved) => saved.id !== id));
+      const saved = savedProjects.find((project) => project.id === id);
+      if (saved?.kind === "text") {
+        await deleteSavedTextVideoFn({ data: { ownerToken, id } });
+      } else {
+        await deleteSavedProjectFn({ data: { ownerToken, id } });
+      }
+      setSavedProjects((current) => current.filter((project) => project.id !== id));
       if (project.current?.savedId === id) {
         delete project.current.savedId;
         delete project.current.savedAudioPath;
@@ -2221,8 +2235,9 @@ function SongStudio({ status }: { status: StudioStatus }) {
             ) : (
               <ul className="mt-4 grid grid-cols-4 gap-1 sm:grid-cols-5 xl:grid-cols-6" aria-label="Saqlangan loyihalar ro‘yxati">
                 {filteredSavedProjects.map((saved) => {
-                  const sourceIsVideo = isSavedSourceVideo(saved.sourceFileName);
-                  const canPreviewVideo = sourceIsVideo || Boolean(saved.renderFileName);
+                  const sourceIsVideo =
+                    saved.kind === "song" && saved.sourceFileName !== null && isSavedSourceVideo(saved.sourceFileName);
+                  const canPreviewVideo = saved.kind === "text" || sourceIsVideo || Boolean(saved.renderFileName);
                   const previewing = savedVideoPreview?.id === saved.id;
                   const updatedDate = new Date(saved.updatedAt).toLocaleDateString("uz-UZ", {
                     day: "numeric",
@@ -2290,7 +2305,7 @@ function SongStudio({ status }: { status: StudioStatus }) {
                               ) : (
                                 <Music2 className="size-3" aria-hidden="true" />
                               )}
-                              {saved.renderFileName ? "MP4" : sourceIsVideo ? "Video" : "Audio"}
+                              {saved.kind === "text" ? "Matn MP4" : saved.renderFileName ? "MP4" : sourceIsVideo ? "Video" : "Audio"}
                             </span>
                             <span className="absolute inset-0 grid place-items-center" aria-hidden="true">
                               <span className="grid size-10 place-items-center rounded-full border border-white/30 bg-black/35 text-white/90 shadow-lg backdrop-blur-sm transition group-hover:scale-105 group-hover:bg-black/55">
@@ -2311,8 +2326,11 @@ function SongStudio({ status }: { status: StudioStatus }) {
                             </span>
                           </button>
                         )}
-                        <p className="mt-1.5 truncate text-[10px] text-muted-foreground" title={saved.sourceFileName}>
-                          {saved.sourceFileName}
+                        <p
+                          className="mt-1.5 truncate text-[10px] text-muted-foreground"
+                          title={saved.sourceFileName ?? saved.renderFileName ?? "Matnli video"}
+                        >
+                          {saved.sourceFileName ?? (saved.kind === "text" ? "Matnli video" : saved.renderFileName ?? "Loyiha")}
                         </p>
                         {saved.backgroundFileName && (
                           <p className="truncate text-[9px] text-muted-foreground/75" title={saved.backgroundFileName}>
@@ -2320,21 +2338,23 @@ function SongStudio({ status }: { status: StudioStatus }) {
                           </p>
                         )}
                         <div className="mt-1 flex items-center justify-between">
-                          <button
-                            type="button"
-                            disabled={projectBusy || loadingSavedVideoId !== null}
-                            onClick={() => void openSavedProject(saved.id)}
-                            aria-label={`“${saved.title}” loyihasini ochish`}
-                            title="Loyihani ochish"
-                            className="grid size-5 min-[380px]:size-7 place-items-center rounded-md text-muted-foreground transition hover:bg-white/10 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-wait disabled:opacity-50 sm:size-8"
-                          >
-                            {loadingSavedProjectId === saved.id ? (
-                              <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />
-                            ) : (
-                              <FolderOpen className="size-3.5" aria-hidden="true" />
-                            )}
-                          </button>
-                          {initData && (
+                          {saved.kind === "song" && (
+                            <button
+                              type="button"
+                              disabled={projectBusy || loadingSavedVideoId !== null}
+                              onClick={() => void openSavedProject(saved.id)}
+                              aria-label={`“${saved.title}” loyihasini ochish`}
+                              title="Loyihani ochish"
+                              className="grid size-5 min-[380px]:size-7 place-items-center rounded-md text-muted-foreground transition hover:bg-white/10 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-wait disabled:opacity-50 sm:size-8"
+                            >
+                              {loadingSavedProjectId === saved.id ? (
+                                <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />
+                              ) : (
+                                <FolderOpen className="size-3.5" aria-hidden="true" />
+                              )}
+                            </button>
+                          )}
+                          {initData && saved.kind === "song" && (
                             <button
                               type="button"
                               disabled={!saved.renderFileName || renderTooLargeForTelegram || projectDeleting}

@@ -15,6 +15,13 @@
       "when": 1798033347321,
       "tag": "0001_create_studio_projects",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1798033347322,
+      "tag": "0002_create_studio_text_videos",
+      "breakpoints": true
     }
   ]
 }

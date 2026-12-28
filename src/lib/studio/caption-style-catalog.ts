@@ -241,7 +241,13 @@ function titleCase(id: string): string {
     "goa-24": "Goa 24",
     "twitter-clips": "Twitter/X Clips",
   };
-  return specialNames[id] ?? id.replace(/(^|-)([a-z0-9])/g, (_match, _separator: string, letter: string) => letter.toUpperCase());
+  return (
+    specialNames[id] ??
+    id
+      .split("-")
+      .map((word) => `${word.charAt(0).toUpperCase()}${word.slice(1)}`)
+      .join(" ")
+  );
 }
 
 function getAccentColor(id: string, override?: string): string {

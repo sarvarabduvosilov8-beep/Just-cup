@@ -26,6 +26,18 @@ export type StudioProjectInput = Omit<
   "created_at" | "updated_at" | "render_path" | "render_file_name" | "render_size"
 >;
 
+export type StudioTextVideoRecord = {
+  id: string;
+  owner_key: string;
+  title: string;
+  render_path: string;
+  render_file_name: string;
+  render_size: number;
+  updated_at: string;
+};
+
+export type StudioTextVideoInput = Omit<StudioTextVideoRecord, "updated_at">;
+
 type LegacyDailyUsageRecord = {
   visitor_key: string;
   day: string;
@@ -107,6 +119,22 @@ async function ensureSchema(): Promise<void> {
       await sql`
         CREATE INDEX IF NOT EXISTS studio_projects_owner_updated_idx
         ON public.studio_projects (owner_key, updated_at DESC)
+      `;
+      await sql`
+        CREATE TABLE IF NOT EXISTS public.studio_text_videos (
+          id uuid PRIMARY KEY,
+          owner_key text NOT NULL,
+          title text NOT NULL,
+          render_path text NOT NULL,
+          render_file_name text NOT NULL,
+          render_size integer NOT NULL,
+          created_at timestamptz NOT NULL DEFAULT now(),
+          updated_at timestamptz NOT NULL DEFAULT now()
+        )
+      `;
+      await sql`
+        CREATE INDEX IF NOT EXISTS studio_text_videos_owner_updated_idx
+        ON public.studio_text_videos (owner_key, updated_at DESC)
       `;
     })().catch((error: unknown) => {
       schemaReady = undefined;
@@ -391,4 +419,73 @@ export async function deleteStudioProjectRecord(
       | { audio_path: string; background_path: string | null; render_path: string | null }
       | undefined
   ) ?? null;
+}
+
+export async function listStudioTextVideoRecords(
+  ownerKey: string,
+): Promise<Array<Pick<StudioTextVideoRecord, "id" | "title" | "render_file_name" | "render_size" | "updated_at">>> {
+  await ensureSchema();
+  const rows = await database()`
+    SELECT id, title, render_file_name, render_size, updated_at::text AS updated_at
+    FROM public.studio_text_videos
+    WHERE owner_key = ${ownerKey}
+    ORDER BY updated_at DESC
+    LIMIT 100
+  `;
+  return rows as unknown as Array<
+    Pick<StudioTextVideoRecord, "id" | "title" | "render_file_name" | "render_size" | "updated_at">
+  >;
+}
+
+export async function getStudioTextVideoRecord(
+  ownerKey: string,
+  id: string,
+): Promise<StudioTextVideoRecord | null> {
+  await ensureSchema();
+  const rows = await database()`
+    SELECT id, owner_key, title, render_path, render_file_name, render_size, updated_at::text AS updated_at
+    FROM public.studio_text_videos
+    WHERE owner_key = ${ownerKey} AND id = ${id}::uuid
+    LIMIT 1
+  `;
+  return (rows[0] as unknown as StudioTextVideoRecord | undefined) ?? null;
+}
+
+export async function saveStudioTextVideoRecord(
+  input: StudioTextVideoInput,
+): Promise<{ video: StudioTextVideoRecord; previousPath: string | null }> {
+  const existing = await getStudioTextVideoRecord(input.owner_key, input.id);
+  const rows = await database()`
+    INSERT INTO public.studio_text_videos (
+      id, owner_key, title, render_path, render_file_name, render_size
+    )
+    VALUES (
+      ${input.id}::uuid, ${input.owner_key}, ${input.title}, ${input.render_path},
+      ${input.render_file_name}, ${input.render_size}
+    )
+    ON CONFLICT (id) DO UPDATE SET
+      title = EXCLUDED.title,
+      render_path = EXCLUDED.render_path,
+      render_file_name = EXCLUDED.render_file_name,
+      render_size = EXCLUDED.render_size,
+      updated_at = now()
+    WHERE studio_text_videos.owner_key = EXCLUDED.owner_key
+    RETURNING id, owner_key, title, render_path, render_file_name, render_size, updated_at::text AS updated_at
+  `;
+  const video = rows[0] as unknown as StudioTextVideoRecord | undefined;
+  if (!video) throw new Error("Matnli video kutubxonaga saqlanmadi. Qayta urinib ko‘ring.");
+  return { video, previousPath: existing?.render_path ?? null };
+}
+
+export async function deleteStudioTextVideoRecord(
+  ownerKey: string,
+  id: string,
+): Promise<{ render_path: string } | null> {
+  await ensureSchema();
+  const rows = await database()`
+    DELETE FROM public.studio_text_videos
+    WHERE owner_key = ${ownerKey} AND id = ${id}::uuid
+    RETURNING render_path
+  `;
+  return (rows[0] as unknown as { render_path: string } | undefined) ?? null;
 }

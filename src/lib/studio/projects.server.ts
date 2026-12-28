@@ -1,12 +1,16 @@
 import { createProjectAssetDownloadUrl, removeProjectAsset } from "@/lib/media-storage.server";
 import {
   deleteStudioProjectRecord,
+  deleteStudioTextVideoRecord,
   getStudioProjectRecord,
   getStudioProjectRenderRecord,
   getStudioProjectVideoRecord,
+  getStudioTextVideoRecord,
   listStudioProjectRecords,
+  listStudioTextVideoRecords,
   saveStudioProjectRecord,
   saveStudioProjectRenderRecord,
+  saveStudioTextVideoRecord,
 } from "@/lib/database.server";
 import {
   cleanupSavedProjectAssetsInputSchema,
@@ -18,6 +22,7 @@ import {
   MAX_SAVED_RENDER_VIDEO_BYTES,
   savedProjectIdInputSchema,
   savedProjectSettingsSchema,
+  saveTextVideoInputSchema,
   type SavedProjectSummary,
 } from "./saved-projects";
 
@@ -63,6 +68,7 @@ function summaryOf(project: {
   updated_at: string;
 }): SavedProjectSummary {
   return {
+    kind: "song",
     id: project.id,
     title: project.title,
     sourceFileName: project.source_file_name,
@@ -127,8 +133,27 @@ export async function authorizeSavedProjectAssetUpload(
 
 export async function listSavedProjects(ownerToken: string): Promise<SavedProjectSummary[]> {
   const ownerKey = await ownerKeyFor(ownerToken);
-  const projects = await listStudioProjectRecords(ownerKey);
-  return projects.map(summaryOf);
+  const [projects, textVideos] = await Promise.all([
+    listStudioProjectRecords(ownerKey),
+    listStudioTextVideoRecords(ownerKey),
+  ]);
+  return [
+    ...projects.map(summaryOf),
+    ...textVideos.map(
+      (video): SavedProjectSummary => ({
+        kind: "text",
+        id: video.id,
+        title: video.title,
+        sourceFileName: null,
+        backgroundFileName: null,
+        renderFileName: video.render_file_name,
+        renderSize: video.render_size,
+        updatedAt: video.updated_at,
+      }),
+    ),
+  ]
+    .sort((left, right) => Date.parse(right.updatedAt) - Date.parse(left.updatedAt))
+    .slice(0, 100);
 }
 
 export async function loadSavedProject(input: unknown) {
@@ -311,5 +336,61 @@ export async function cleanupUncommittedProjectAssets(input: unknown): Promise<{
       isProjectAssetPath(path, ownerKey, id, "render"),
   );
   await cleanupProjectAssets(safePaths);
+  return { ok: true };
+}
+
+export async function saveTextVideo(input: unknown): Promise<SavedProjectSummary> {
+  const data = saveTextVideoInputSchema.parse(input);
+  const ownerKey = await ownerKeyFor(data.ownerToken);
+  if (!isProjectAssetPath(data.path, ownerKey, data.id, "render")) {
+    throw new Error("MP4 ushbu matnli videoga tegishli emas.");
+  }
+
+  const { video, previousPath } = await saveStudioTextVideoRecord({
+    id: data.id,
+    owner_key: ownerKey,
+    title: data.title,
+    render_path: data.path,
+    render_file_name: data.fileName,
+    render_size: data.size,
+  });
+  if (previousPath && previousPath !== data.path) await cleanupProjectAssets([previousPath]);
+  return {
+    kind: "text",
+    id: video.id,
+    title: video.title,
+    sourceFileName: null,
+    backgroundFileName: null,
+    renderFileName: video.render_file_name,
+    renderSize: video.render_size,
+    updatedAt: video.updated_at,
+  };
+}
+
+export async function getSavedTextVideoPreview(input: unknown): Promise<{
+  title: string;
+  fileName: string;
+  url: string;
+}> {
+  const { ownerToken, id } = savedProjectIdInputSchema.parse(input);
+  const ownerKey = await ownerKeyFor(ownerToken);
+  const video = await getStudioTextVideoRecord(ownerKey, id);
+  if (!video) throw new Error("Matnli video kutubxonada topilmadi.");
+  if (!isProjectAssetPath(video.render_path, ownerKey, id, "render")) {
+    throw new Error("Saqlangan matnli video manzili noto‘g‘ri.");
+  }
+  return {
+    title: video.title,
+    fileName: video.render_file_name,
+    url: await createProjectAssetDownloadUrl(video.render_path),
+  };
+}
+
+export async function deleteSavedTextVideo(input: unknown): Promise<{ ok: boolean }> {
+  const { ownerToken, id } = savedProjectIdInputSchema.parse(input);
+  const ownerKey = await ownerKeyFor(ownerToken);
+  const deleted = await deleteStudioTextVideoRecord(ownerKey, id);
+  if (!deleted) return { ok: false };
+  await cleanupProjectAssets([deleted.render_path]);
   return { ok: true };
 }

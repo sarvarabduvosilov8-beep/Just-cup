@@ -1,14 +1,23 @@
+import { useServerFn } from "@tanstack/react-start";
 import {
+  Check,
   Download,
   Film,
   ImagePlus,
   Loader2,
+  Music2,
   RefreshCw,
   Search,
   Trash2,
   UploadCloud,
 } from "lucide-react";
 import { useEffect, useRef, useState, type CSSProperties } from "react";
+import {
+  cleanupSavedStudioProjectAssets,
+  createSavedProjectAssetUploadPath,
+  saveSavedStudioTextVideo,
+} from "@/lib/studio.functions";
+import { getStudioLibraryToken, MAX_SAVED_RENDER_VIDEO_BYTES } from "@/lib/studio/saved-projects";
 import {
   CAPTION_STYLE_COUNTS,
   CAPTION_STYLE_PRESETS,
@@ -30,16 +39,26 @@ type ExportState =
   | { kind: "rendering"; progress: number }
   | { kind: "error"; message: string; detail: string | null };
 type TextResult = {
+  id: string;
   url: string;
+  blob: Blob;
   fileName: string;
   sizeMb: string;
   width: number;
   height: number;
 };
+type TextSoundtrack = { file: File; audio: AudioBuffer };
+type LibraryState =
+  | { kind: "idle" }
+  | { kind: "saving" }
+  | { kind: "saved" }
+  | { kind: "error"; message: string };
 
 const MAX_IMAGE_BYTES = 20 * 1024 * 1024;
 const MAX_VIDEO_BYTES = 49 * 1024 * 1024;
 const MAX_BACKGROUND_PIXELS = 40_000_000;
+const MAX_AUDIO_SOURCE_BYTES = 300 * 1024 * 1024;
+const MULTIPART_UPLOAD_THRESHOLD_BYTES = 16 * 1024 * 1024;
 const TEXT_LIMIT = 700;
 const SOURCE_COUNT: Record<CaptionStyleSource, number> = {
   captioncat: CAPTION_STYLE_COUNTS.captioncat,
@@ -57,6 +76,55 @@ function getBackgroundKind(file: File): "image" | "video" | null {
     return "video";
   }
   return null;
+}
+
+function getDefaultTextPosition(style: CaptionStylePreset): { x: number; y: number } {
+  return {
+    x: 50,
+    y: style.position === "top" ? 22 : style.position === "center" ? 50 : 76,
+  };
+}
+
+async function loadBackgroundVideoMetadata(url: string): Promise<void> {
+  const video = document.createElement("video");
+  video.preload = "auto";
+  video.muted = true;
+  video.playsInline = true;
+
+  try {
+    await new Promise<void>((resolve, reject) => {
+      let timeoutId: number | null = null;
+      const cleanup = () => {
+        if (timeoutId !== null) window.clearTimeout(timeoutId);
+        video.removeEventListener("loadedmetadata", onLoaded);
+        video.removeEventListener("error", onError);
+      };
+      const onLoaded = () => {
+        cleanup();
+        resolve();
+      };
+      const onError = () => {
+        cleanup();
+        reject(new Error("Videoni ochib bo‘lmadi. MP4 yoki WebM tanlang."));
+      };
+
+      video.addEventListener("loadedmetadata", onLoaded, { once: true });
+      video.addEventListener("error", onError, { once: true });
+      timeoutId = window.setTimeout(() => {
+        cleanup();
+        reject(new Error("Video ma’lumotlari yuklanmadi. Boshqa MP4 yoki WebM tanlang."));
+      }, 15_000);
+      video.src = url;
+      video.load();
+    });
+    if (!video.videoWidth || !video.videoHeight || video.videoWidth * video.videoHeight > MAX_BACKGROUND_PIXELS) {
+      throw new Error("Video o‘lchami qo‘llab-quvvatlanmaydi. Kichikroq video tanlang.");
+    }
+  } finally {
+    video.pause();
+    video.removeAttribute("src");
+    video.load();
+  }
 }
 
 function getCaptionPlateStyle(effect: CaptionStyleEffect, preset: CaptionStylePreset): CSSProperties {
@@ -150,10 +218,17 @@ function getFileSafeName(text: string, styleId: string): string {
 }
 
 export function TextStudio() {
+  const createAssetPathFn = useServerFn(createSavedProjectAssetUploadPath);
+  const saveTextVideoFn = useServerFn(saveSavedStudioTextVideo);
+  const cleanupAssetsFn = useServerFn(cleanupSavedStudioProjectAssets);
   const [text, setText] = useState("");
   const [background, setBackground] = useState<TextBackground | null>(null);
   const [backgroundLoading, setBackgroundLoading] = useState(false);
   const [backgroundError, setBackgroundError] = useState<string | null>(null);
+  const [soundtrack, setSoundtrack] = useState<TextSoundtrack | null>(null);
+  const [soundtrackLoading, setSoundtrackLoading] = useState(false);
+  const [soundtrackError, setSoundtrackError] = useState<string | null>(null);
+  const [libraryState, setLibraryState] = useState<LibraryState>({ kind: "idle" });
   const [selectedStyleId, setSelectedStyleId] = useState("remotion-captioneer:preset:tiktok");
   const [activeSource, setActiveSource] = useState<CaptionStyleSource | "all">("all");
   const [styleSearch, setStyleSearch] = useState("");
@@ -161,14 +236,19 @@ export function TextStudio() {
   const [layout, setLayout] = useState<ExportLayoutId>("vertical");
   const [textSize, setTextSize] = useState(100);
   const [duration, setDuration] = useState(8);
+  const [positionOverride, setPositionOverride] = useState<{ x: number; y: number } | null>(null);
   const [exportState, setExportState] = useState<ExportState>({ kind: "idle" });
   const [result, setResult] = useState<TextResult | null>(null);
   const backgroundInputRef = useRef<HTMLInputElement>(null);
+  const soundtrackInputRef = useRef<HTMLInputElement>(null);
   const backgroundVideoRef = useRef<HTMLVideoElement>(null);
   const backgroundUrlRef = useRef<string | null>(null);
   const resultUrlRef = useRef<string | null>(null);
   const selectedStyle =
     CAPTION_STYLE_PRESETS.find((preset) => preset.id === selectedStyleId) ?? CAPTION_STYLE_PRESETS[0]!;
+  const textPosition = positionOverride ?? getDefaultTextPosition(selectedStyle);
+  const maximumDuration = Math.max(30, Math.ceil(soundtrack?.audio.duration ?? 0));
+  const settingsLocked = exportState.kind === "rendering" || libraryState.kind === "saving";
   const filteredStyles = CAPTION_STYLE_PRESETS.filter((preset) => {
     const matchesSource = activeSource === "all" || preset.source === activeSource;
     const query = styleSearch.trim().toLocaleLowerCase();
@@ -193,6 +273,7 @@ export function TextStudio() {
     resultUrlRef.current = null;
     setResult(null);
     setExportState({ kind: "idle" });
+    setLibraryState({ kind: "idle" });
   }
 
   async function chooseBackground(file: File): Promise<void> {
@@ -227,23 +308,14 @@ export function TextStudio() {
         }
         nextBackground = { kind, file, image, url };
       } else {
-        const video = document.createElement("video");
-        video.preload = "metadata";
-        video.muted = true;
-        await new Promise<void>((resolve, reject) => {
-          const onLoaded = () => resolve();
-          const onError = () => reject(new Error("Videoni ochib bo‘lmadi. MP4 yoki WebM tanlang."));
-          video.addEventListener("loadedmetadata", onLoaded, { once: true });
-          video.addEventListener("error", onError, { once: true });
-          video.src = url;
-          video.load();
-        });
-        if (!video.videoWidth || !video.videoHeight || video.videoWidth * video.videoHeight > MAX_BACKGROUND_PIXELS) {
-          throw new Error("Video o‘lchami qo‘llab-quvvatlanmaydi. Kichikroq video tanlang.");
-        }
-        video.removeAttribute("src");
-        video.load();
+        await loadBackgroundVideoMetadata(url);
         nextBackground = { kind, file, url };
+      }
+      const previewVideo = backgroundVideoRef.current;
+      if (previewVideo) {
+        previewVideo.pause();
+        previewVideo.removeAttribute("src");
+        previewVideo.load();
       }
       if (backgroundUrlRef.current) URL.revokeObjectURL(backgroundUrlRef.current);
       backgroundUrlRef.current = url;
@@ -258,6 +330,12 @@ export function TextStudio() {
   }
 
   function removeBackground() {
+    const previewVideo = backgroundVideoRef.current;
+    if (previewVideo) {
+      previewVideo.pause();
+      previewVideo.removeAttribute("src");
+      previewVideo.load();
+    }
     if (backgroundUrlRef.current) URL.revokeObjectURL(backgroundUrlRef.current);
     backgroundUrlRef.current = null;
     setBackground(null);
@@ -265,10 +343,93 @@ export function TextStudio() {
     clearResult();
   }
 
+  async function chooseSoundtrack(file: File): Promise<void> {
+    setSoundtrackError(null);
+    const type = file.type.toLowerCase();
+    const extension = file.name.split(".").at(-1)?.toLowerCase();
+    const supportedExtension = ["mp3", "m4a", "wav", "ogg", "aac", "flac", "mp4", "mov", "webm", "m4v"];
+    if (!type.startsWith("audio/") && !type.startsWith("video/") && !supportedExtension.includes(extension ?? "")) {
+      setSoundtrackError("Audio yoki ovozli video faylini tanlang.");
+      return;
+    }
+    if (file.size > MAX_AUDIO_SOURCE_BYTES) {
+      setSoundtrackError("Audio yoki video fayl 300 MB dan kichik bo‘lishi kerak.");
+      return;
+    }
+
+    setSoundtrackLoading(true);
+    try {
+      const { decodeAudio } = await import("@/lib/studio/audio");
+      const audio = await decodeAudio(file);
+      setSoundtrack({ file, audio });
+      setDuration(Math.max(2, Math.ceil(audio.duration)));
+      clearResult();
+    } catch (error) {
+      setSoundtrackError(error instanceof Error ? error.message : "Fayldagi ovozni o‘qib bo‘lmadi.");
+    } finally {
+      setSoundtrackLoading(false);
+    }
+  }
+
+  function removeSoundtrack() {
+    setSoundtrack(null);
+    setSoundtrackError(null);
+    setDuration((current) => Math.min(30, current));
+    clearResult();
+  }
+
+  async function saveTextResultToLibrary(video: TextResult): Promise<void> {
+    setLibraryState({ kind: "saving" });
+    let uploadedPath: string | null = null;
+    let ownerToken: string | null = null;
+    const id = video.id;
+    const file = new File([video.blob], video.fileName, { type: "video/mp4" });
+
+    try {
+      ownerToken = getStudioLibraryToken(window.localStorage);
+      if (file.size > MAX_SAVED_RENDER_VIDEO_BYTES) {
+        throw new Error("Yaratilgan MP4 300 MB dan kichik bo‘lishi kerak.");
+      }
+      const uploadData = {
+        ownerToken,
+        id,
+        asset: "render" as const,
+        kind: "video" as const,
+        fileName: file.name.slice(0, 160),
+        contentType: "video/mp4",
+        size: file.size,
+      };
+      const ticket = await createAssetPathFn({ data: uploadData });
+      uploadedPath = ticket.path;
+      const { uploadPresigned } = await import("@vercel/blob/client");
+      await uploadPresigned(ticket.path, file, {
+        access: "private",
+        contentType: "video/mp4",
+        multipart: file.size >= MULTIPART_UPLOAD_THRESHOLD_BYTES,
+        handleUploadUrl: "/api/studio/project-asset-upload",
+        clientPayload: JSON.stringify(uploadData),
+      });
+      const title = text.trim().replace(/\s+/g, " ").slice(0, 100) || "Matnli video";
+      await saveTextVideoFn({
+        data: { ownerToken, id, title, path: ticket.path, fileName: file.name, size: file.size },
+      });
+      setLibraryState({ kind: "saved" });
+    } catch (error) {
+      if (uploadedPath && ownerToken) {
+        await cleanupAssetsFn({ data: { ownerToken, id, paths: [uploadedPath] } }).catch(() => undefined);
+      }
+      setLibraryState({
+        kind: "error",
+        message: error instanceof Error ? error.message : "Video kutubxonaga saqlanmadi.",
+      });
+    }
+  }
+
   async function createVideo(): Promise<void> {
     if (!text.trim() || exportState.kind === "rendering") return;
     clearResult();
     setExportState({ kind: "rendering", progress: 0 });
+    const renderBackgroundVideo = background?.kind === "video" ? backgroundVideoRef.current : null;
     try {
       const { renderTextVideo } = await import("@/lib/studio/render");
       const blob = await renderTextVideo({
@@ -279,35 +440,36 @@ export function TextStudio() {
         bitrate: getRenderVideoBitrate(getQuality(quality), duration),
         style: selectedStyle,
         textSize,
+        position: textPosition,
+        audio: soundtrack?.audio ?? null,
         backgroundImage: background?.kind === "image" ? background.image : null,
-        backgroundVideo: background?.kind === "video" ? backgroundVideoRef.current : null,
+        backgroundVideo: renderBackgroundVideo,
         onProgress: (progress) => setExportState({ kind: "rendering", progress }),
       });
       const url = URL.createObjectURL(blob);
       resultUrlRef.current = url;
-      setResult({
+      const nextResult = {
+        id: crypto.randomUUID(),
         url,
+        blob,
         fileName: getFileSafeName(text, selectedStyle.id),
         sizeMb: (blob.size / 1_048_576).toFixed(1),
         width: dimensions.width,
         height: dimensions.height,
-      });
+      };
+      setResult(nextResult);
       setExportState({ kind: "idle" });
+      await saveTextResultToLibrary(nextResult);
     } catch (error) {
       setExportState({
         kind: "error",
         message: error instanceof Error ? error.message : "Videoni yaratib bo‘lmadi.",
         detail: error instanceof Error && "detail" in error ? String(error.detail ?? "") || null : null,
       });
+    } finally {
+      if (renderBackgroundVideo) void renderBackgroundVideo.play().catch(() => undefined);
     }
   }
-
-  const previewPositionClass =
-    selectedStyle.position === "top"
-      ? "justify-start pt-[18%]"
-      : selectedStyle.position === "center"
-        ? "justify-center"
-        : "justify-end pb-[16%]";
 
   return (
     <section className="flex flex-col gap-4" aria-label="Matnli video studiyasi">
@@ -328,12 +490,15 @@ export function TextStudio() {
           >
             {background?.kind === "video" ? (
               <video
-                key={background.url}
+                ref={backgroundVideoRef}
                 src={background.url}
                 autoPlay
                 loop
                 muted
                 playsInline
+                preload="auto"
+                onError={() => setBackgroundError("Fon videosini ochib bo‘lmadi. Boshqa MP4 yoki WebM tanlang.")}
+                onLoadedData={() => setBackgroundError(null)}
                 className="absolute inset-0 size-full object-cover"
               />
             ) : background?.kind === "image" ? (
@@ -347,12 +512,20 @@ export function TextStudio() {
               />
             )}
             <div className="absolute inset-0 bg-gradient-to-b from-black/30 via-black/10 to-black/55" />
-            <div className={cn("relative z-10 flex w-full items-center px-[8%]", previewPositionClass)}>
+            <div className="absolute inset-0 z-10">
               <p
-                className="w-full whitespace-pre-wrap break-words"
-                style={{ ...previewTextStyle, fontSize: `clamp(18px, ${4.2 * (textSize / 100)}vw, 34px)` }}
+                className="absolute w-[84%] -translate-x-1/2 -translate-y-1/2 whitespace-pre-wrap break-words"
+                style={{
+                  ...previewTextStyle,
+                  left: `${textPosition.x}%`,
+                  top: `${textPosition.y}%`,
+                  margin: 0,
+                  fontSize: `clamp(18px, ${4.2 * (textSize / 100)}vw, 34px)`,
+                }}
               >
-                <span style={captionPlateStyle}>{text.trim() || "Matningiz shu yerda ko‘rinadi"}</span>
+                <span style={{ ...captionPlateStyle, maxWidth: "100%", overflowWrap: "anywhere" }}>
+                  {text.trim() || "Matningiz shu yerda ko‘rinadi"}
+                </span>
               </p>
             </div>
             {background && <span className="absolute right-2 top-2 z-20 rounded-md bg-black/50 px-2 py-1 text-[9px] text-white/75">{background.kind === "video" ? "VIDEO FON" : "RASM FON"}</span>}
@@ -365,6 +538,7 @@ export function TextStudio() {
               </span>
               <input
                 type="range"
+                disabled={settingsLocked}
                 min={70}
                 max={150}
                 step={5}
@@ -383,14 +557,55 @@ export function TextStudio() {
               </span>
               <input
                 type="range"
+                disabled={settingsLocked}
                 min={2}
-                max={30}
+                max={maximumDuration}
                 step={1}
                 value={duration}
                 aria-label="Video davomiyligi"
                 onChange={(event) => {
                   clearResult();
                   setDuration(Number(event.currentTarget.value));
+                }}
+                className="w-full accent-primary"
+              />
+            </label>
+          </div>
+          <div className="mt-3 grid grid-cols-2 gap-3">
+            <label className="min-w-0">
+              <span className="mb-1 flex items-center justify-between text-xs text-muted-foreground">
+                <span>Gorizontal joylashuv</span><span className="font-mono text-foreground">{textPosition.x}%</span>
+              </span>
+              <input
+                type="range"
+                disabled={settingsLocked}
+                min={0}
+                max={100}
+                step={1}
+                value={textPosition.x}
+                aria-label="Matnning gorizontal joylashuvi"
+                onChange={(event) => {
+                  clearResult();
+                  setPositionOverride({ ...textPosition, x: Number(event.currentTarget.value) });
+                }}
+                className="w-full accent-primary"
+              />
+            </label>
+            <label className="min-w-0">
+              <span className="mb-1 flex items-center justify-between text-xs text-muted-foreground">
+                <span>Vertikal joylashuv</span><span className="font-mono text-foreground">{textPosition.y}%</span>
+              </span>
+              <input
+                type="range"
+                disabled={settingsLocked}
+                min={0}
+                max={100}
+                step={1}
+                value={textPosition.y}
+                aria-label="Matnning vertikal joylashuvi"
+                onChange={(event) => {
+                  clearResult();
+                  setPositionOverride({ ...textPosition, y: Number(event.currentTarget.value) });
                 }}
                 className="w-full accent-primary"
               />
@@ -403,6 +618,7 @@ export function TextStudio() {
                 <button
                   key={option.id}
                   type="button"
+                  disabled={settingsLocked}
                   aria-pressed={layout === option.id}
                   onClick={() => {
                     clearResult();
@@ -425,6 +641,7 @@ export function TextStudio() {
                 <button
                   key={option.id}
                   type="button"
+                  disabled={settingsLocked}
                   aria-pressed={quality === option.id}
                   onClick={() => {
                     clearResult();
@@ -452,6 +669,7 @@ export function TextStudio() {
               id="free-text-caption"
               value={text}
               maxLength={TEXT_LIMIT}
+              disabled={settingsLocked}
               rows={4}
               placeholder="Videoda ko‘rinadigan matnni yozing…"
               onChange={(event) => {
@@ -470,7 +688,7 @@ export function TextStudio() {
               accept="image/*,video/mp4,video/webm,video/quicktime,.mp4,.webm,.mov"
               className="sr-only"
               aria-label="Video foni uchun rasm yoki video"
-              disabled={backgroundLoading || exportState.kind === "rendering"}
+              disabled={backgroundLoading || settingsLocked}
               onChange={(event) => {
                 const file = event.target.files?.[0];
                 event.target.value = "";
@@ -493,7 +711,7 @@ export function TextStudio() {
             <div className="mt-3 flex flex-wrap gap-2">
               <button
                 type="button"
-                disabled={backgroundLoading || exportState.kind === "rendering"}
+                disabled={backgroundLoading || settingsLocked}
                 onClick={() => backgroundInputRef.current?.click()}
                 className="inline-flex items-center gap-1.5 rounded-lg border border-border px-3 py-2 text-xs font-medium transition hover:bg-accent disabled:opacity-50"
               >
@@ -503,7 +721,7 @@ export function TextStudio() {
               {background && (
                 <button
                   type="button"
-                  disabled={exportState.kind === "rendering"}
+                  disabled={settingsLocked}
                   onClick={removeBackground}
                   className="inline-flex items-center gap-1.5 rounded-lg border border-border px-3 py-2 text-xs font-medium transition hover:bg-accent disabled:opacity-50"
                 >
@@ -513,6 +731,62 @@ export function TextStudio() {
             </div>
             <p className="mt-2 text-[11px] text-muted-foreground">Rasm 20 MB, video 49 MB gacha.</p>
             {backgroundError && <p role="alert" className="mt-2 text-sm text-destructive">{backgroundError}</p>}
+          </section>
+
+          <section className="panel rounded-2xl p-4">
+            <input
+              ref={soundtrackInputRef}
+              type="file"
+              accept="audio/*,video/*,.mp3,.m4a,.wav,.ogg,.aac,.flac,.mp4,.mov,.webm,.m4v"
+              className="sr-only"
+              aria-label="Matnli videoga qo‘shiladigan ovoz"
+              disabled={soundtrackLoading || settingsLocked}
+              onChange={(event) => {
+                const file = event.currentTarget.files?.[0];
+                event.currentTarget.value = "";
+                if (file) void chooseSoundtrack(file);
+              }}
+            />
+            <div className="flex items-center justify-between gap-3">
+              <div className="min-w-0">
+                <h2 className="text-sm font-semibold">Qo‘shiq yoki video ovozi</h2>
+                <p className="mt-1 truncate text-xs text-muted-foreground">
+                  {soundtrackLoading
+                    ? "Ovoz o‘qilmoqda…"
+                    : soundtrack
+                      ? `${soundtrack.file.name} · ${soundtrack.audio.duration.toFixed(1)} s`
+                      : "MP3 yoki ovozli video qo‘shing · ixtiyoriy"}
+                </p>
+              </div>
+              <span className="grid size-9 shrink-0 place-items-center rounded-lg bg-muted text-muted-foreground">
+                <Music2 className="size-4" aria-hidden="true" />
+              </span>
+            </div>
+            <div className="mt-3 flex flex-wrap gap-2">
+              <button
+                type="button"
+                disabled={soundtrackLoading || settingsLocked}
+                onClick={() => soundtrackInputRef.current?.click()}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-border px-3 py-2 text-xs font-medium transition hover:bg-accent disabled:opacity-50"
+              >
+                <UploadCloud className="size-3.5" aria-hidden="true" />
+                {soundtrack ? "Ovoz faylini almashtirish" : "Qo‘shiq yoki video tanlash"}
+              </button>
+              {soundtrack && (
+                <button
+                  type="button"
+                  disabled={settingsLocked}
+                  onClick={removeSoundtrack}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-border px-3 py-2 text-xs font-medium transition hover:bg-accent disabled:opacity-50"
+                >
+                  <Trash2 className="size-3.5" aria-hidden="true" /> Olib tashlash
+                </button>
+              )}
+            </div>
+            <p className="mt-2 text-[11px] text-muted-foreground">
+              Video faylining faqat ovozi olinadi. Davomiylikni ovoz uzunligiga moslang; qisqa video oxirida jimlik qo‘shiladi.
+            </p>
+            {soundtrackError && <p role="alert" className="mt-2 text-sm text-destructive">{soundtrackError}</p>}
           </section>
 
           <section className="panel min-w-0 rounded-2xl p-4">
@@ -562,6 +836,7 @@ export function TextStudio() {
                   <button
                     key={preset.id}
                     type="button"
+                    disabled={settingsLocked}
                     aria-pressed={selected}
                     onClick={() => {
                       clearResult();
@@ -612,12 +887,28 @@ export function TextStudio() {
             )}
             <button
               type="button"
-              disabled={!text.trim() || exportState.kind === "rendering" || backgroundLoading}
+              disabled={
+                !text.trim() ||
+                exportState.kind === "rendering" ||
+                backgroundLoading ||
+                soundtrackLoading ||
+                libraryState.kind === "saving"
+              }
               onClick={() => void createVideo()}
               className="btn-primary flex w-full items-center justify-center gap-2 rounded-xl px-4 py-3 text-sm font-semibold disabled:cursor-not-allowed disabled:opacity-50"
             >
-              {exportState.kind === "rendering" ? <Loader2 className="size-4 animate-spin" aria-hidden="true" /> : <RefreshCw className="size-4" aria-hidden="true" />}
-              {exportState.kind === "rendering" ? "Video yaratilmoqda…" : result ? "Qayta yaratish" : "MP4 yaratish"}
+              {exportState.kind === "rendering" || libraryState.kind === "saving" ? (
+                <Loader2 className="size-4 animate-spin" aria-hidden="true" />
+              ) : (
+                <RefreshCw className="size-4" aria-hidden="true" />
+              )}
+              {exportState.kind === "rendering"
+                ? "Video yaratilmoqda…"
+                : libraryState.kind === "saving"
+                  ? "Kutubxonaga saqlanmoqda…"
+                  : result
+                    ? "Qayta yaratish"
+                    : "MP4 yaratish"}
             </button>
           </section>
 
@@ -638,20 +929,30 @@ export function TextStudio() {
               >
                 <Download className="size-4" aria-hidden="true" /> MP4 yuklab olish
               </a>
+              {libraryState.kind === "saving" && (
+                <p role="status" className="mt-3 text-center text-xs text-muted-foreground">Video kutubxonaga saqlanmoqda…</p>
+              )}
+              {libraryState.kind === "saved" && (
+                <p role="status" className="mt-3 flex items-center justify-center gap-1.5 text-xs text-success">
+                  <Check className="size-3.5" aria-hidden="true" /> Matnli video kutubxonaga saqlandi.
+                </p>
+              )}
+              {libraryState.kind === "error" && (
+                <div role="alert" className="mt-3 rounded-lg border border-destructive/40 bg-destructive/10 p-3">
+                  <p className="text-sm">MP4 yaratildi, lekin kutubxonaga saqlanmadi: {libraryState.message}</p>
+                  <button
+                    type="button"
+                    onClick={() => void saveTextResultToLibrary(result)}
+                    className="mt-2 inline-flex items-center gap-1.5 text-xs font-semibold text-foreground underline underline-offset-4"
+                  >
+                    Kutubxonaga qayta saqlash
+                  </button>
+                </div>
+              )}
             </section>
           )}
         </div>
       </div>
-      <video
-        ref={backgroundVideoRef}
-        src={background?.kind === "video" ? background.url : undefined}
-        muted
-        playsInline
-        preload="auto"
-        aria-hidden="true"
-        tabIndex={-1}
-        className="pointer-events-none fixed size-px opacity-0"
-      />
     </section>
   );
 }

@@ -60,6 +60,8 @@ export type TextRenderOptions = {
   duration: number;
   bitrate: number;
   textSize: number;
+  position: { x: number; y: number };
+  audio?: AudioBuffer | null;
   style: CaptionStylePreset;
   onProgress: (fraction: number) => void;
   signal?: AbortSignal;
@@ -950,6 +952,7 @@ function drawTextCaption(
   time: number,
   style: CaptionStylePreset,
   textSize: number,
+  position: { x: number; y: number },
   width: number,
   height: number,
 ): void {
@@ -982,19 +985,26 @@ function drawTextCaption(
 
   const lineHeight = fontSize * 1.2;
   const textHeight = Math.max(fontSize, lines.length * lineHeight);
-  const centerY =
-    style.position === "top"
-      ? height * 0.22
-      : style.position === "center"
-        ? height * 0.5
-        : height * 0.76;
+  const centerX = width * Math.max(0, Math.min(100, position.x)) / 100;
+  const centerY = height * Math.max(0, Math.min(100, position.y)) / 100;
   const firstY = centerY - textHeight / 2 + lineHeight / 2;
-  const anchorX = style.alignment === "left" ? width * 0.08 : width / 2;
+  const contentLeft = centerX - maxWidth / 2;
+  const anchorX =
+    style.alignment === "left"
+      ? contentLeft
+      : style.alignment === "right"
+        ? contentLeft + maxWidth
+        : centerX;
   const lineWidths = lines.map((line) => context.measureText(line).width);
   const boxWidth = Math.min(maxWidth, Math.max(...lineWidths, fontSize));
   const paddingX = fontSize * 0.28;
   const paddingY = fontSize * 0.2;
-  const boxX = style.alignment === "left" ? anchorX - paddingX : anchorX - boxWidth / 2 - paddingX;
+  const boxX =
+    style.alignment === "left"
+      ? anchorX - paddingX
+      : style.alignment === "right"
+        ? anchorX - boxWidth - paddingX
+        : anchorX - boxWidth / 2 - paddingX;
   const boxY = firstY - lineHeight / 2 - paddingY;
   const boxHeight = lineHeight * lines.length + paddingY * 2;
   const scaleProgress = Math.min(1, time / 0.38);
@@ -1035,7 +1045,12 @@ function drawTextCaption(
   if (hasPlate && style.effect === "marker") {
     lines.forEach((line, index) => {
       const lineWidth = Math.min(maxWidth, lineWidths[index] ?? 0);
-      const lineX = style.alignment === "left" ? anchorX - paddingX : anchorX - lineWidth / 2 - paddingX;
+      const lineX =
+        style.alignment === "left"
+          ? anchorX - paddingX
+          : style.alignment === "right"
+            ? anchorX - lineWidth - paddingX
+            : anchorX - lineWidth / 2 - paddingX;
       const lineY = firstY + index * lineHeight - fontSize * 0.56;
       context.fillStyle = style.accentColor;
       roundRect(context, lineX, lineY, lineWidth + paddingX * 2, fontSize * 1.12, fontSize * 0.08);
@@ -1087,7 +1102,13 @@ function drawTextCaption(
     const isDarkPlate = ["comic", "marker", "sticker"].includes(style.effect);
     context.fillStyle = isDarkPlate ? "#111111" : style.textColor;
     if (style.effect === "gradient" || style.motion === "rainbow") {
-      const gradient = context.createLinearGradient(anchorX - boxWidth / 2, y, anchorX + boxWidth / 2, y);
+      const gradientStartX =
+        style.alignment === "left"
+          ? anchorX
+          : style.alignment === "right"
+            ? anchorX - boxWidth
+            : anchorX - boxWidth / 2;
+      const gradient = context.createLinearGradient(gradientStartX, y, gradientStartX + boxWidth, y);
       if (style.motion === "rainbow") {
         const hue = Math.round((time * 84) % 360);
         gradient.addColorStop(0, `hsl(${hue}, 100%, 70%)`);
@@ -1115,7 +1136,12 @@ function drawTextCaption(
       const baseText = words.length > 0 ? `${words.join(" ")} ` : "";
       const baseWidth = context.measureText(baseText).width;
       const lastWordWidth = context.measureText(lastWord).width;
-      const textStart = style.alignment === "left" ? anchorX : anchorX - (baseWidth + lastWordWidth) / 2;
+      const textStart =
+        style.alignment === "left"
+          ? anchorX
+          : style.alignment === "right"
+            ? anchorX - baseWidth - lastWordWidth
+            : anchorX - (baseWidth + lastWordWidth) / 2;
       context.textAlign = "left";
       if (baseText) context.fillText(baseText, textStart, y + waveOffset, maxWidth);
       context.fillStyle = style.accentColor;
@@ -1136,6 +1162,8 @@ export async function renderTextVideo(options: TextRenderOptions): Promise<Blob>
     duration,
     bitrate,
     textSize,
+    position,
+    audio = null,
     style,
     onProgress,
     signal,
@@ -1161,6 +1189,16 @@ export async function renderTextVideo(options: TextRenderOptions): Promise<Blob>
       `${width}×${height} uchun video kodek topilmadi`,
     );
   }
+  const audioChannels = audio ? Math.min(2, audio.numberOfChannels) : 0;
+  const audioCodec = audio
+    ? await getFirstEncodableAudioCodec(format.getSupportedAudioCodecs(), {
+        numberOfChannels: audioChannels,
+        sampleRate: audio.sampleRate,
+      })
+    : null;
+  if (audio && !audioCodec) {
+    throw new StudioError("Brauzer ovozni MP4 ga yoza olmadi.", `${audio.sampleRate} Hz, ${audioChannels} kanal uchun audio kodek topilmadi`);
+  }
 
   const canvas = document.createElement("canvas");
   canvas.width = width;
@@ -1176,7 +1214,11 @@ export async function renderTextVideo(options: TextRenderOptions): Promise<Blob>
 
   const output = new Output({ format, target: new BufferTarget() });
   const videoSource = new CanvasSource(canvas, { codec: videoCodec, bitrate, keyFrameInterval: 2 });
+  const audioSource = audio && audioCodec
+    ? new AudioBufferSource({ codec: audioCodec, bitrate: RENDER_AUDIO_BITRATE })
+    : null;
   output.addVideoTrack(videoSource, { frameRate: FPS });
+  if (audioSource) output.addAudioTrack(audioSource);
   const frames = Math.max(1, Math.ceil(duration * FPS));
 
   try {
@@ -1196,12 +1238,21 @@ export async function renderTextVideo(options: TextRenderOptions): Promise<Blob>
         context.fillStyle = fill;
         context.fillRect(0, 0, width, height);
       }
-      drawTextCaption(context, text, time, style, textSize, width, height);
+      drawTextCaption(context, text, time, style, textSize, position, width, height);
       await videoSource.add(time, 1 / FPS);
       if (frame % 6 === 0) {
         onProgress(frame / frames);
         await new Promise((resolve) => setTimeout(resolve, 0));
       }
+    }
+    if (audioSource && audio) {
+      const audioLength = Math.min(audio.length, Math.floor(duration * audio.sampleRate));
+      if (audioLength > 0) {
+        await audioSource.add(sliceAudio(audio, 0, audioLength, audioChannels, 0, 0));
+      }
+      const audioDuration = audioLength / audio.sampleRate;
+      const trailingSilence = silenceAudio(duration - audioDuration, audioChannels, audio.sampleRate);
+      if (trailingSilence) await audioSource.add(trailingSilence);
     }
     await output.finalize();
   } catch (error) {

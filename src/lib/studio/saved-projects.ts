@@ -90,6 +90,13 @@ export const saveRenderedProjectInputSchema = savedProjectIdInputSchema.extend({
   size: z.number().int().positive(),
 });
 
+export const saveTextVideoInputSchema = savedProjectIdInputSchema.extend({
+  title: z.string().trim().min(1).max(100),
+  path: z.string().min(1).max(400),
+  fileName: z.string().min(1).max(160).regex(/\.mp4$/i),
+  size: z.number().int().positive().max(MAX_SAVED_RENDER_VIDEO_BYTES),
+});
+
 export const cleanupSavedProjectAssetsInputSchema = savedProjectIdInputSchema.extend({
   paths: z.array(z.string().min(1).max(400)).max(2),
 });
@@ -139,9 +146,10 @@ export type SavedCodeLine = z.infer<typeof savedCodeLineSchema> & CodeLine;
 export type SavedBackground = z.infer<typeof savedBackgroundSchema>;
 export type SaveStudioProjectInput = z.infer<typeof saveStudioProjectSchema>;
 export type SavedProjectSummary = {
+  kind: "song" | "text";
   id: string;
   title: string;
-  sourceFileName: string;
+  sourceFileName: string | null;
   backgroundFileName: string | null;
   renderFileName: string | null;
   renderSize: number | null;
