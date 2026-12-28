@@ -274,7 +274,7 @@ function titleOf(file: File): string {
 
 function safeDownloadName(name: string): string {
   const cleaned = name
-    .replace(/[\/\\<>:"|?*]/g, "-")
+    .replace(/[/\\<>:"|?*]/g, "-")
     .replace(/\p{Cc}/gu, "-")
     .replace(/\s+/g, " ")
     .trim()

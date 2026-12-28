@@ -1,5 +1,5 @@
 // Server-only helpers for the studio: admin session, daily usage and the Groq Whisper call.
-import { getRequestIP, useSession } from "@tanstack/react-start/server";
+import { getRequestIP, useSession as readSession } from "@tanstack/react-start/server";
 import { z } from "zod";
 import {
   bumpDailyUsage as bumpNeonDailyUsage,
@@ -188,7 +188,7 @@ async function bump(key: string): Promise<void> {
 }
 
 export async function isAdmin(): Promise<boolean> {
-  const session = await useSession<{ admin?: boolean }>(sessionConfig());
+  const session = await readSession<{ admin?: boolean }>(sessionConfig());
   return session.data.admin === true;
 }
 
@@ -274,13 +274,13 @@ export async function loginAdmin(password: string): Promise<LoginResult> {
     await bump(attemptsKey);
     return { ok: false, error: "Parol noto‘g‘ri." };
   }
-  const session = await useSession<{ admin?: boolean }>(sessionConfig());
+  const session = await readSession<{ admin?: boolean }>(sessionConfig());
   await session.update({ admin: true });
   return { ok: true };
 }
 
 export async function logoutAdmin(): Promise<void> {
-  const session = await useSession<{ admin?: boolean }>(sessionConfig());
+  const session = await readSession<{ admin?: boolean }>(sessionConfig());
   await session.clear();
 }
 

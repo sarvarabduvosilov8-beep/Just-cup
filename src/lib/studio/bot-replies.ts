@@ -127,6 +127,7 @@ export function replyForUpdate(update: BotUpdate, appUrl: string, isAdmin = fals
       "video/webm": ".webm",
     };
     const rawName = file.file_name ?? file.title ?? "qoshiq";
+    // eslint-disable-next-line no-control-regex
     const safeBase = rawName.replace(/[\\/\u0000-\u001f<>:"|?*]/g, "-").trim().slice(0, 48) || "qoshiq";
     const hasExtension = /\.[a-z0-9]{2,5}$/i.test(safeBase);
     const extension = extensionByMime[file.mime_type ?? ""] ?? (message.voice ? ".ogg" : message.video || message.video_note ? ".mp4" : ".mp3");
