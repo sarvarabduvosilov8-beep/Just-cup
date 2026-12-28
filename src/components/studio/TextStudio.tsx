@@ -1,3 +1,4 @@
+import { useQueryClient } from "@tanstack/react-query";
 import { useServerFn } from "@tanstack/react-start";
 import {
   Check,
@@ -13,10 +14,14 @@ import {
 import { useEffect, useRef, useState, type CSSProperties } from "react";
 import {
   cleanupSavedStudioProjectAssets,
+  createMediaUpload,
   createSavedProjectAssetUploadPath,
+  deleteTempMedia,
   saveSavedStudioTextVideo,
+  transcribeAudio,
 } from "@/lib/studio.functions";
 import { getStudioLibraryToken, MAX_SAVED_RENDER_VIDEO_BYTES } from "@/lib/studio/saved-projects";
+import { studioStatusQuery } from "@/lib/studio/status-query";
 import {
   CAPTION_STYLE_COUNTS,
   CAPTION_STYLE_PRESETS,
@@ -224,6 +229,10 @@ function getFileSafeName(text: string, styleId: string): string {
 }
 
 export function TextStudio() {
+  const queryClient = useQueryClient();
+  const createUploadFn = useServerFn(createMediaUpload);
+  const deleteTempMediaFn = useServerFn(deleteTempMedia);
+  const transcribeFn = useServerFn(transcribeAudio);
   const createAssetPathFn = useServerFn(createSavedProjectAssetUploadPath);
   const saveTextVideoFn = useServerFn(saveSavedStudioTextVideo);
   const cleanupAssetsFn = useServerFn(cleanupSavedStudioProjectAssets);
@@ -359,6 +368,51 @@ export function TextStudio() {
     clearResult();
   }
 
+  async function transcribeSoundtrack(audio: AudioBuffer): Promise<void> {
+    setSoundtrackError(null);
+    let temporaryPath: string | null = null;
+    try {
+      const { toSpeechWav } = await import("@/lib/studio/audio");
+      const speech = await toSpeechWav(audio);
+      const speechFile = new File([speech], "audio.wav", { type: "audio/wav" });
+      const ticket = await createUploadFn({
+        data: {
+          kind: "audio",
+          fileName: speechFile.name,
+          contentType: speechFile.type,
+          size: speechFile.size,
+        },
+      });
+      temporaryPath = ticket.path;
+      const uploadResponse = await fetch(ticket.uploadUrl, {
+        method: "PUT",
+        headers: { "Content-Type": speechFile.type },
+        body: speechFile,
+      });
+      if (!uploadResponse.ok) {
+        const detail = (await uploadResponse.text().catch(() => "")).slice(0, 200);
+        throw new Error(`Qo‘shiqni tahlil uchun yuborib bo‘lmadi: ${detail || `HTTP ${uploadResponse.status}`}`);
+      }
+
+      const response = await transcribeFn({ data: { path: ticket.path, language: "auto" } });
+      void queryClient.invalidateQueries({ queryKey: studioStatusQuery.queryKey });
+      if (!response.ok) {
+        throw new Error(response.detail ? `${response.error} ${response.detail}` : response.error);
+      }
+      const transcript = response.words
+        .map((word) => word.text)
+        .join(" ")
+        .replace(/\s+([,.;!?…])/gu, "$1")
+        .trim();
+      if (!transcript) throw new Error("Qo‘shiqda so‘z topilmadi.");
+      setText(transcript.slice(0, TEXT_LIMIT));
+    } catch (error) {
+      setSoundtrackError(error instanceof Error ? error.message : "Qo‘shiq matnini aniqlab bo‘lmadi.");
+    } finally {
+      if (temporaryPath) await deleteTempMediaFn({ data: { path: temporaryPath } }).catch(() => undefined);
+    }
+  }
+
   async function chooseSoundtrack(file: File): Promise<void> {
     setSoundtrackError(null);
     const type = file.type.toLowerCase();
@@ -374,14 +428,29 @@ export function TextStudio() {
     }
 
     setSoundtrackLoading(true);
+    setSoundtrack(null);
+    setText("");
+    setDuration(8);
+    clearResult();
     try {
       const { decodeAudio } = await import("@/lib/studio/audio");
       const audio = await decodeAudio(file);
       setSoundtrack({ file, audio });
       setDuration(Math.max(2, Math.ceil(audio.duration)));
-      clearResult();
+      await transcribeSoundtrack(audio);
     } catch (error) {
       setSoundtrackError(error instanceof Error ? error.message : "Fayldagi ovozni o‘qib bo‘lmadi.");
+    } finally {
+      setSoundtrackLoading(false);
+    }
+  }
+
+  async function retrySoundtrackTranscription(): Promise<void> {
+    if (!soundtrack || soundtrackLoading) return;
+    setSoundtrackLoading(true);
+    setText("");
+    try {
+      await transcribeSoundtrack(soundtrack.audio);
     } finally {
       setSoundtrackLoading(false);
     }
@@ -510,7 +579,7 @@ export function TextStudio() {
             <h2 className="text-sm font-semibold">Qo‘shiq yoki video ovozi</h2>
             <p className="mt-1 truncate text-xs text-muted-foreground">
               {soundtrackLoading
-                ? "Ovoz o‘qilmoqda…"
+                ? "Qo‘shiq yuklanmoqda va matn aniqlanmoqda…"
                 : soundtrack
                   ? `${soundtrack.file.name} · ${soundtrack.audio.duration.toFixed(1)} s`
                   : "Avval MP3 yoki ovozli video yuklang"}
@@ -541,6 +610,22 @@ export function TextStudio() {
             </button>
           )}
         </div>
+        {soundtrack && !soundtrackLoading && text.trim() && (
+          <div className="mt-3 rounded-xl border border-border bg-background/35 p-3">
+            <p className="text-xs font-medium">Aniqlangan matn</p>
+            <p className="mt-1 line-clamp-3 whitespace-pre-wrap text-xs leading-relaxed text-muted-foreground">{text}</p>
+            <p className="mt-2 text-[10px] text-muted-foreground">Uslub bosqichida matnni tahrirlashingiz mumkin.</p>
+          </div>
+        )}
+        {soundtrack && soundtrackError && !soundtrackLoading && (
+          <button
+            type="button"
+            onClick={() => void retrySoundtrackTranscription()}
+            className="mt-3 inline-flex items-center gap-1.5 text-xs font-semibold underline underline-offset-4"
+          >
+            <RefreshCw className="size-3.5" aria-hidden="true" /> Matnni qayta aniqlash
+          </button>
+        )}
         <p className="mt-2 text-[11px] text-muted-foreground">
           Video faylining faqat ovozi olinadi. Davomiylikni ovoz uzunligiga moslang; qisqa video oxirida jimlik qo‘shiladi.
         </p>
