@@ -50,6 +50,17 @@ export function clamp(value: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, value));
 }
 
+/** Deterministic 0..1 value from an integer seed (used for particles, glitch and scatter). */
+export function seededUnit(seed: number): number {
+  let value = (Math.imul(seed | 0, 0x9e3779b1) + 0x85ebca6b) | 0;
+  value ^= value >>> 15;
+  value = Math.imul(value, 0x2c1b3c6d);
+  value ^= value >>> 12;
+  value = Math.imul(value, 0x297a2d39);
+  value ^= value >>> 15;
+  return ((value >>> 0) % 100000) / 100000;
+}
+
 export function roundToFrame(time: number, fps: number): number {
   if (!Number.isFinite(time) || fps <= 0) return 0;
   return Math.round(time * fps) / fps;
