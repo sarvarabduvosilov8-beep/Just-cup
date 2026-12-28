@@ -1303,10 +1303,29 @@ export function Studio({ status }: { status: StudioStatus }) {
       const video = document.createElement("video");
       video.preload = "metadata";
       video.muted = true;
-      video.src = url;
       await new Promise<void>((resolve, reject) => {
-        video.onloadedmetadata = () => resolve();
-        video.onerror = () => reject(new Error("Videoni ochib bo‘lmadi. MP4 yoki WebM faylini tanlang."));
+        let settled = false;
+        const cleanup = () => {
+          video.removeEventListener("loadedmetadata", onLoadedMetadata);
+          video.removeEventListener("error", onError);
+        };
+        const onLoadedMetadata = () => {
+          if (settled) return;
+          settled = true;
+          cleanup();
+          resolve();
+        };
+        const onError = () => {
+          if (settled) return;
+          settled = true;
+          cleanup();
+          reject(new Error("Videoni ochib bo‘lmadi. MP4 yoki WebM faylini tanlang."));
+        };
+        video.addEventListener("loadedmetadata", onLoadedMetadata, { once: true });
+        video.addEventListener("error", onError, { once: true });
+        video.src = url;
+        video.load();
+        if (video.readyState >= HTMLMediaElement.HAVE_METADATA) onLoadedMetadata();
       });
       if (!video.videoWidth || !video.videoHeight || video.videoWidth * video.videoHeight > 40_000_000) {
         throw new Error("Video o‘lchami qo‘llab-quvvatlanmaydi. Kichikroq video tanlang.");
