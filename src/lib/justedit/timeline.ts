@@ -467,7 +467,7 @@ export function createParticleLayer(
     }),
     kind: "particles",
     count: 70,
-    color: options.color ?? "#EEE8D8",
+    particleColor: options.color ?? "#EEE8D8",
     size: 0.012,
     speed: 0.35,
     spread: 0.5,

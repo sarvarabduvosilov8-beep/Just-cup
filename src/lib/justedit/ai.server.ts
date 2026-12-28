@@ -391,12 +391,26 @@ async function executeAdminTool(
   }
 }
 
+export type JustEditToolArgs = Record<string, string | number | boolean | null>;
+
+function serializeToolArgs(args: Record<string, unknown>): JustEditToolArgs {
+  const result: JustEditToolArgs = {};
+  for (const [key, value] of Object.entries(args)) {
+    if (typeof value === "string" || typeof value === "number" || typeof value === "boolean" || value === null) {
+      result[key] = value;
+    } else if (value !== undefined) {
+      result[key] = JSON.stringify(value);
+    }
+  }
+  return result;
+}
+
 export type JustEditAssistantResult = {
   reply: string;
   provider: string;
   model: string;
   executedTools: { name: string; args: string; result: string; ok: boolean }[];
-  pendingConfirmation: { name: string; args: Record<string, unknown> } | null;
+  pendingConfirmation: { name: string; args: JustEditToolArgs } | null;
 };
 
 const ASSISTANT_SYSTEM_PROMPT = `Siz JustEDIT Studio ichidagi JustEDIT AI — JustCup saytining admin yordamchisisiz.
@@ -426,7 +440,7 @@ export async function runJustEditAssistant(input: unknown): Promise<JustEditAssi
   const executed: JustEditAssistantResult["executedTools"] = [];
   let lastProvider = "";
   let lastModel = "";
-  let pending: { name: string; args: Record<string, unknown> } | null = null;
+  let pending: { name: string; args: JustEditToolArgs } | null = null;
 
   for (let step = 0; step < 5; step++) {
     const result = await chatWithProviders({ messages, tools: toolDefinitions() });
@@ -456,7 +470,7 @@ export async function runJustEditAssistant(input: unknown): Promise<JustEditAssi
         confirmed: data.confirmed === true,
       });
       if ("requiresConfirmation" in executedTool) {
-        pending = { name: call.function.name, args };
+        pending = { name: call.function.name, args: serializeToolArgs(args) };
         waitingForConfirmation = true;
         messages.push({
           role: "tool",

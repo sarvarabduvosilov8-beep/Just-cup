@@ -392,7 +392,7 @@ function drawParticleLayer(
 ): void {
   const size = Math.min(width, height);
   ctx.save();
-  ctx.fillStyle = layer.color;
+  ctx.fillStyle = layer.particleColor;
   for (let index = 0; index < layer.count; index++) {
     const seed = layer.seed + index * 37;
     const angle = seededUnit(seed) * Math.PI * 2;

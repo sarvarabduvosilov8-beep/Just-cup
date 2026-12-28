@@ -1091,13 +1091,11 @@ export function JustEditStudio({ status }: { status: StudioStatus }) {
     try {
       const current = projectRef.current;
       const mixed = mixProjectAudio(current, audioBuffersRef.current, projectDuration(current));
-      const target =
-        mixed ??
-        (current.layers.find((layer) => layer.kind === "audio" && audioBuffersRef.current.has(layer.mediaId))?.mediaId
-          ? audioBuffersRef.current.get(
-              current.layers.find((layer) => layer.kind === "audio" && audioBuffersRef.current.has(layer.mediaId))!.mediaId,
-            ) ?? null
-          : null);
+      const audioLayer = current.layers.find(
+        (layer): layer is JustEditAudioLayer =>
+          layer.kind === "audio" && audioBuffersRef.current.has(layer.mediaId),
+      );
+      const target = mixed ?? (audioLayer ? (audioBuffersRef.current.get(audioLayer.mediaId) ?? null) : null);
       if (!target) throw new Error("Beat aniqlash uchun avval audio qo‘shing.");
       const result = detectBeats(target);
       setBeatsInfo(result);
@@ -3591,7 +3589,7 @@ function ParticlesInspector({
       </label>
       <label className="flex items-center gap-1 text-[10px]">
         Rang
-        <input type="color" value={layer.color} onChange={(event) => onUpdate((item) => ({ ...item, color: event.currentTarget.value }))} className="h-6 w-8 rounded border border-border bg-transparent" />
+        <input type="color" value={layer.particleColor} onChange={(event) => onUpdate((item) => ({ ...item, particleColor: event.currentTarget.value }))} className="h-6 w-8 rounded border border-border bg-transparent" />
       </label>
     </div>
   );

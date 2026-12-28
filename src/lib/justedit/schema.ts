@@ -449,7 +449,7 @@ export type JustEditShapeLayer = JustEditBaseLayer & {
 export type JustEditParticleLayer = JustEditBaseLayer & {
   kind: "particles";
   count: number;
-  color: string;
+  particleColor: string;
   size: number;
   speed: number;
   spread: number;
