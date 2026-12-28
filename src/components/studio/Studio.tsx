@@ -113,6 +113,7 @@ import {
 } from "@/components/ui/dialog";
 import { GlassButton } from "@/components/liquid-glass/glass-button";
 import { cn } from "@/lib/utils";
+import { TextStudio } from "./TextStudio";
 
 type Step = "decode" | "subtitles" | "render";
 type Phase =
@@ -292,7 +293,42 @@ function lineText(line: CodeLine): string {
   return line.pieces.map((piece) => piece.chars.join("")).join("");
 }
 
+type StudioMode = "song" | "text";
+
 export function Studio({ status }: { status: StudioStatus }) {
+  const [mode, setMode] = useState<StudioMode>("song");
+  return (
+    <div className="flex flex-col gap-4">
+      <div role="group" aria-label="Video yaratish usuli" className="grid grid-cols-2 gap-1 rounded-xl border border-border bg-muted/45 p-1">
+        {([
+          { id: "song", label: "Qo‘shiqdan video" },
+          { id: "text", label: "Matnli video" },
+        ] as const).map((option) => (
+          <button
+            key={option.id}
+            type="button"
+            aria-pressed={mode === option.id}
+            onClick={() => setMode(option.id)}
+            className={cn(
+              "rounded-lg px-3 py-2.5 text-sm font-semibold transition",
+              mode === option.id ? "bg-primary text-primary-foreground" : "text-muted-foreground hover:text-foreground",
+            )}
+          >
+            {option.label}
+          </button>
+        ))}
+      </div>
+      <div hidden={mode !== "song"}>
+        <SongStudio status={status} />
+      </div>
+      <div hidden={mode !== "text"}>
+        <TextStudio />
+      </div>
+    </div>
+  );
+}
+
+function SongStudio({ status }: { status: StudioStatus }) {
   const queryClient = useQueryClient();
   const createUploadFn = useServerFn(createMediaUpload);
   const requestSavedAssetPathFn = useServerFn(createSavedProjectAssetUploadPath);

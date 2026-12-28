@@ -1,0 +1,657 @@
+import {
+  Download,
+  Film,
+  ImagePlus,
+  Loader2,
+  RefreshCw,
+  Search,
+  Trash2,
+  UploadCloud,
+} from "lucide-react";
+import { useEffect, useRef, useState, type CSSProperties } from "react";
+import {
+  CAPTION_STYLE_COUNTS,
+  CAPTION_STYLE_PRESETS,
+  CAPTION_STYLE_SOURCES,
+  type CaptionStyleEffect,
+  type CaptionStylePreset,
+  type CaptionStyleSource,
+} from "@/lib/studio/caption-style-catalog";
+import { getLayoutDimensions, EXPORT_LAYOUTS, type ExportLayoutId } from "@/lib/studio/layouts";
+import { getQuality, QUALITY_PRESETS, type QualityId } from "@/lib/studio/quality";
+import { getRenderVideoBitrate } from "@/lib/studio/render-limits";
+import { cn } from "@/lib/utils";
+
+type TextBackground =
+  | { kind: "image"; file: File; image: HTMLImageElement; url: string }
+  | { kind: "video"; file: File; url: string };
+type ExportState =
+  | { kind: "idle" }
+  | { kind: "rendering"; progress: number }
+  | { kind: "error"; message: string; detail: string | null };
+type TextResult = {
+  url: string;
+  fileName: string;
+  sizeMb: string;
+  width: number;
+  height: number;
+};
+
+const MAX_IMAGE_BYTES = 20 * 1024 * 1024;
+const MAX_VIDEO_BYTES = 49 * 1024 * 1024;
+const MAX_BACKGROUND_PIXELS = 40_000_000;
+const TEXT_LIMIT = 700;
+const SOURCE_COUNT: Record<CaptionStyleSource, number> = {
+  captioncat: CAPTION_STYLE_COUNTS.captioncat,
+  "remotion-captioneer": CAPTION_STYLE_COUNTS["remotion-captioneer"],
+  tscaps: CAPTION_STYLE_COUNTS.tscaps,
+};
+
+function getBackgroundKind(file: File): "image" | "video" | null {
+  const type = file.type.toLowerCase();
+  const extension = file.name.split(".").at(-1)?.toLowerCase();
+  if (type.startsWith("image/") || ["jpg", "jpeg", "png", "webp", "gif"].includes(extension ?? "")) {
+    return "image";
+  }
+  if (type.startsWith("video/") || ["mp4", "webm", "mov", "m4v"].includes(extension ?? "")) {
+    return "video";
+  }
+  return null;
+}
+
+function getCaptionPlateStyle(effect: CaptionStyleEffect, preset: CaptionStylePreset): CSSProperties {
+  const base: CSSProperties = {
+    display: "inline-block",
+    padding: "0.24em 0.5em",
+    borderRadius: "0.32em",
+  };
+  if (effect === "pill") {
+    return { ...base, backgroundColor: preset.plateColor, borderRadius: "999px" };
+  }
+  if (effect === "sticker") {
+    return {
+      ...base,
+      color: "#181818",
+      backgroundColor: "#fffdf7",
+      border: `0.08em solid ${preset.accentColor}`,
+      borderRadius: "0.55em",
+      boxShadow: "0 3px 0 rgba(0,0,0,0.45)",
+    };
+  }
+  if (effect === "comic") {
+    return {
+      ...base,
+      color: "#111111",
+      backgroundColor: preset.accentColor,
+      border: "0.07em solid #101114",
+      borderRadius: "0.12em",
+      boxShadow: "0.12em 0.12em 0 #fffdf7",
+    };
+  }
+  if (effect === "marker") {
+    return {
+      ...base,
+      color: "#111111",
+      backgroundColor: preset.accentColor,
+      borderRadius: "0.12em",
+      boxShadow: "0 0.12em 0 rgba(0,0,0,0.28)",
+    };
+  }
+  if (effect === "terminal") {
+    return {
+      ...base,
+      backgroundColor: preset.plateColor,
+      border: `1px solid ${preset.accentColor}`,
+      borderRadius: "0.28em",
+      boxShadow: `0 0 1em ${preset.accentColor}44`,
+    };
+  }
+  return {};
+}
+
+function getCaptionTextStyle(preset: CaptionStylePreset): CSSProperties {
+  const color = preset.effect === "comic" || preset.effect === "marker" ? "#111111" : preset.textColor;
+  const textStyle: CSSProperties = {
+    color,
+    fontFamily: preset.fontFamily,
+    fontWeight: preset.fontWeight,
+    fontStyle: preset.italic ? "italic" : "normal",
+    textTransform: preset.uppercase ? "uppercase" : "none",
+    letterSpacing: preset.uppercase ? "0.025em" : "normal",
+    lineHeight: 1.1,
+    textAlign: preset.alignment,
+  };
+  if (preset.effect === "outline") {
+    textStyle.WebkitTextStroke = `1.1px ${preset.accentColor}`;
+    textStyle.paintOrder = "stroke";
+    textStyle.textShadow = `0 2px 6px rgba(0,0,0,0.8)`;
+  } else if (preset.effect === "glow") {
+    textStyle.textShadow = `0 0 0.22em ${preset.accentColor}, 0 0 0.65em ${preset.accentColor}88`;
+  } else if (preset.effect === "gradient") {
+    textStyle.backgroundImage = `linear-gradient(90deg, ${preset.accentColor}, #fffdf7, ${preset.accentColor})`;
+    textStyle.backgroundClip = "text";
+    textStyle.WebkitBackgroundClip = "text";
+    textStyle.color = "transparent";
+  } else {
+    textStyle.textShadow = "0 2px 10px rgba(0,0,0,0.88)";
+  }
+  return textStyle;
+}
+
+function getFileSafeName(text: string, styleId: string): string {
+  const title = text
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 48)
+    .replace(/[^\p{L}\p{N}]+/gu, "-")
+    .replace(/^-+|-+$/g, "");
+  const styleName = styleId.split(":").at(-1) ?? "caption";
+  return `${title || styleName}-justcup.mp4`;
+}
+
+export function TextStudio() {
+  const [text, setText] = useState("");
+  const [background, setBackground] = useState<TextBackground | null>(null);
+  const [backgroundLoading, setBackgroundLoading] = useState(false);
+  const [backgroundError, setBackgroundError] = useState<string | null>(null);
+  const [selectedStyleId, setSelectedStyleId] = useState("remotion-captioneer:preset:tiktok");
+  const [activeSource, setActiveSource] = useState<CaptionStyleSource | "all">("all");
+  const [styleSearch, setStyleSearch] = useState("");
+  const [quality, setQuality] = useState<QualityId>("1080p");
+  const [layout, setLayout] = useState<ExportLayoutId>("vertical");
+  const [textSize, setTextSize] = useState(100);
+  const [duration, setDuration] = useState(8);
+  const [exportState, setExportState] = useState<ExportState>({ kind: "idle" });
+  const [result, setResult] = useState<TextResult | null>(null);
+  const backgroundInputRef = useRef<HTMLInputElement>(null);
+  const backgroundVideoRef = useRef<HTMLVideoElement>(null);
+  const backgroundUrlRef = useRef<string | null>(null);
+  const resultUrlRef = useRef<string | null>(null);
+  const selectedStyle =
+    CAPTION_STYLE_PRESETS.find((preset) => preset.id === selectedStyleId) ?? CAPTION_STYLE_PRESETS[0]!;
+  const filteredStyles = CAPTION_STYLE_PRESETS.filter((preset) => {
+    const matchesSource = activeSource === "all" || preset.source === activeSource;
+    const query = styleSearch.trim().toLocaleLowerCase();
+    const matchesSearch =
+      !query || `${preset.name} ${preset.sourceLabel} ${preset.id}`.toLocaleLowerCase().includes(query);
+    return matchesSource && matchesSearch;
+  });
+  const dimensions = getLayoutDimensions(getQuality(quality), layout);
+  const previewTextStyle = getCaptionTextStyle(selectedStyle);
+  const captionPlateStyle = getCaptionPlateStyle(selectedStyle.effect, selectedStyle);
+
+  useEffect(
+    () => () => {
+      if (backgroundUrlRef.current) URL.revokeObjectURL(backgroundUrlRef.current);
+      if (resultUrlRef.current) URL.revokeObjectURL(resultUrlRef.current);
+    },
+    [],
+  );
+
+  function clearResult() {
+    if (resultUrlRef.current) URL.revokeObjectURL(resultUrlRef.current);
+    resultUrlRef.current = null;
+    setResult(null);
+    setExportState({ kind: "idle" });
+  }
+
+  async function chooseBackground(file: File): Promise<void> {
+    setBackgroundError(null);
+    const kind = getBackgroundKind(file);
+    if (!kind) {
+      setBackgroundError("Rasm yoki video faylini tanlang.");
+      return;
+    }
+    if (kind === "image" && file.size > MAX_IMAGE_BYTES) {
+      setBackgroundError("Rasm hajmi 20 MB dan oshmasin.");
+      return;
+    }
+    if (kind === "video" && file.size > MAX_VIDEO_BYTES) {
+      setBackgroundError("Fon videosi 49 MB dan kichik bo‘lishi kerak.");
+      return;
+    }
+
+    setBackgroundLoading(true);
+    const url = URL.createObjectURL(file);
+    try {
+      let nextBackground: TextBackground;
+      if (kind === "image") {
+        const image = new Image();
+        await new Promise<void>((resolve, reject) => {
+          image.onload = () => resolve();
+          image.onerror = () => reject(new Error("Rasmni ochib bo‘lmadi."));
+          image.src = url;
+        });
+        if (image.naturalWidth * image.naturalHeight > MAX_BACKGROUND_PIXELS) {
+          throw new Error("Rasm o‘lchami juda katta. Kichikroq rasm tanlang.");
+        }
+        nextBackground = { kind, file, image, url };
+      } else {
+        const video = document.createElement("video");
+        video.preload = "metadata";
+        video.muted = true;
+        await new Promise<void>((resolve, reject) => {
+          const onLoaded = () => resolve();
+          const onError = () => reject(new Error("Videoni ochib bo‘lmadi. MP4 yoki WebM tanlang."));
+          video.addEventListener("loadedmetadata", onLoaded, { once: true });
+          video.addEventListener("error", onError, { once: true });
+          video.src = url;
+          video.load();
+        });
+        if (!video.videoWidth || !video.videoHeight || video.videoWidth * video.videoHeight > MAX_BACKGROUND_PIXELS) {
+          throw new Error("Video o‘lchami qo‘llab-quvvatlanmaydi. Kichikroq video tanlang.");
+        }
+        video.removeAttribute("src");
+        video.load();
+        nextBackground = { kind, file, url };
+      }
+      if (backgroundUrlRef.current) URL.revokeObjectURL(backgroundUrlRef.current);
+      backgroundUrlRef.current = url;
+      clearResult();
+      setBackground(nextBackground);
+    } catch (error) {
+      URL.revokeObjectURL(url);
+      setBackgroundError(error instanceof Error ? error.message : "Fon faylini ochib bo‘lmadi.");
+    } finally {
+      setBackgroundLoading(false);
+    }
+  }
+
+  function removeBackground() {
+    if (backgroundUrlRef.current) URL.revokeObjectURL(backgroundUrlRef.current);
+    backgroundUrlRef.current = null;
+    setBackground(null);
+    setBackgroundError(null);
+    clearResult();
+  }
+
+  async function createVideo(): Promise<void> {
+    if (!text.trim() || exportState.kind === "rendering") return;
+    clearResult();
+    setExportState({ kind: "rendering", progress: 0 });
+    try {
+      const { renderTextVideo } = await import("@/lib/studio/render");
+      const blob = await renderTextVideo({
+        text: text.trim(),
+        width: dimensions.width,
+        height: dimensions.height,
+        duration,
+        bitrate: getRenderVideoBitrate(getQuality(quality), duration),
+        style: selectedStyle,
+        textSize,
+        backgroundImage: background?.kind === "image" ? background.image : null,
+        backgroundVideo: background?.kind === "video" ? backgroundVideoRef.current : null,
+        onProgress: (progress) => setExportState({ kind: "rendering", progress }),
+      });
+      const url = URL.createObjectURL(blob);
+      resultUrlRef.current = url;
+      setResult({
+        url,
+        fileName: getFileSafeName(text, selectedStyle.id),
+        sizeMb: (blob.size / 1_048_576).toFixed(1),
+        width: dimensions.width,
+        height: dimensions.height,
+      });
+      setExportState({ kind: "idle" });
+    } catch (error) {
+      setExportState({
+        kind: "error",
+        message: error instanceof Error ? error.message : "Videoni yaratib bo‘lmadi.",
+        detail: error instanceof Error && "detail" in error ? String(error.detail ?? "") || null : null,
+      });
+    }
+  }
+
+  const previewPositionClass =
+    selectedStyle.position === "top"
+      ? "justify-start pt-[18%]"
+      : selectedStyle.position === "center"
+        ? "justify-center"
+        : "justify-end pb-[16%]";
+
+  return (
+    <section className="flex flex-col gap-4" aria-label="Matnli video studiyasi">
+      <div className="grid gap-4 lg:grid-cols-[minmax(0,0.9fr)_minmax(0,1.1fr)] lg:items-start">
+        <section className="panel rounded-2xl p-4 lg:sticky lg:top-4">
+          <div className="mb-3 flex items-center justify-between gap-3">
+            <div>
+              <p className="text-sm font-semibold">Jonli ko‘rinish</p>
+              <p className="mt-0.5 text-xs text-muted-foreground">{dimensions.width}×{dimensions.height} · {layout === "vertical" ? "9:16" : layout === "square" ? "1:1" : "16:9"}</p>
+            </div>
+            <span className="rounded-full border border-border px-2.5 py-1 text-[10px] font-medium text-muted-foreground">
+              {selectedStyle.sourceLabel} · {selectedStyle.name}
+            </span>
+          </div>
+          <div
+            className="relative mx-auto flex w-full max-w-[260px] overflow-hidden rounded-xl border border-white/10 bg-[#111318]"
+            style={{ aspectRatio: `${dimensions.width} / ${dimensions.height}` }}
+          >
+            {background?.kind === "video" ? (
+              <video
+                key={background.url}
+                src={background.url}
+                autoPlay
+                loop
+                muted
+                playsInline
+                className="absolute inset-0 size-full object-cover"
+              />
+            ) : background?.kind === "image" ? (
+              <img src={background.url} alt="" className="absolute inset-0 size-full object-cover" />
+            ) : (
+              <div
+                className="absolute inset-0"
+                style={{
+                  background: `radial-gradient(ellipse at 45% 28%, ${selectedStyle.accentColor}55, transparent 48%), linear-gradient(145deg, #1b1d24, #08090c 70%)`,
+                }}
+              />
+            )}
+            <div className="absolute inset-0 bg-gradient-to-b from-black/30 via-black/10 to-black/55" />
+            <div className={cn("relative z-10 flex w-full items-center px-[8%]", previewPositionClass)}>
+              <p
+                className="w-full whitespace-pre-wrap break-words"
+                style={{ ...previewTextStyle, fontSize: `clamp(18px, ${4.2 * (textSize / 100)}vw, 34px)` }}
+              >
+                <span style={captionPlateStyle}>{text.trim() || "Matningiz shu yerda ko‘rinadi"}</span>
+              </p>
+            </div>
+            {background && <span className="absolute right-2 top-2 z-20 rounded-md bg-black/50 px-2 py-1 text-[9px] text-white/75">{background.kind === "video" ? "VIDEO FON" : "RASM FON"}</span>}
+          </div>
+
+          <div className="mt-4 grid grid-cols-2 gap-3">
+            <label className="min-w-0">
+              <span className="mb-1 flex items-center justify-between text-xs text-muted-foreground">
+                <span>Matn o‘lchami</span><span className="font-mono text-foreground">{textSize}%</span>
+              </span>
+              <input
+                type="range"
+                min={70}
+                max={150}
+                step={5}
+                value={textSize}
+                aria-label="Matn o‘lchami"
+                onChange={(event) => {
+                  clearResult();
+                  setTextSize(Number(event.currentTarget.value));
+                }}
+                className="w-full accent-primary"
+              />
+            </label>
+            <label className="min-w-0">
+              <span className="mb-1 flex items-center justify-between text-xs text-muted-foreground">
+                <span>Davomiyligi</span><span className="font-mono text-foreground">{duration} s</span>
+              </span>
+              <input
+                type="range"
+                min={2}
+                max={30}
+                step={1}
+                value={duration}
+                aria-label="Video davomiyligi"
+                onChange={(event) => {
+                  clearResult();
+                  setDuration(Number(event.currentTarget.value));
+                }}
+                className="w-full accent-primary"
+              />
+            </label>
+          </div>
+          <fieldset className="mt-4">
+            <legend className="mb-2 text-xs font-medium text-muted-foreground">Format</legend>
+            <div className="grid grid-cols-3 gap-1 rounded-xl bg-muted/60 p-1">
+              {EXPORT_LAYOUTS.map((option) => (
+                <button
+                  key={option.id}
+                  type="button"
+                  aria-pressed={layout === option.id}
+                  onClick={() => {
+                    clearResult();
+                    setLayout(option.id);
+                  }}
+                  className={cn(
+                    "rounded-lg px-1.5 py-2 text-xs font-medium transition",
+                    layout === option.id ? "bg-primary text-primary-foreground" : "text-muted-foreground hover:text-foreground",
+                  )}
+                >
+                  {option.ratio}
+                </button>
+              ))}
+            </div>
+          </fieldset>
+          <fieldset className="mt-3">
+            <legend className="mb-2 text-xs font-medium text-muted-foreground">Eksport sifati</legend>
+            <div className="grid grid-cols-3 gap-1 rounded-xl bg-muted/60 p-1">
+              {QUALITY_PRESETS.map((option) => (
+                <button
+                  key={option.id}
+                  type="button"
+                  aria-pressed={quality === option.id}
+                  onClick={() => {
+                    clearResult();
+                    setQuality(option.id);
+                  }}
+                  className={cn(
+                    "rounded-lg px-1.5 py-2 text-xs font-medium transition",
+                    quality === option.id ? "bg-primary text-primary-foreground" : "text-muted-foreground hover:text-foreground",
+                  )}
+                >
+                  {option.label}
+                </button>
+              ))}
+            </div>
+          </fieldset>
+        </section>
+
+        <div className="flex min-w-0 flex-col gap-4">
+          <section className="panel rounded-2xl p-4">
+            <label htmlFor="free-text-caption" className="flex items-center justify-between gap-3">
+              <span className="text-sm font-semibold">Matn</span>
+              <span className="font-mono text-[10px] text-muted-foreground">{text.length}/{TEXT_LIMIT}</span>
+            </label>
+            <textarea
+              id="free-text-caption"
+              value={text}
+              maxLength={TEXT_LIMIT}
+              rows={4}
+              placeholder="Videoda ko‘rinadigan matnni yozing…"
+              onChange={(event) => {
+                clearResult();
+                setText(event.currentTarget.value);
+              }}
+              className="mt-3 w-full resize-y rounded-xl border border-border bg-background/70 px-3 py-3 text-sm leading-relaxed text-foreground outline-none placeholder:text-muted-foreground focus-visible:ring-2 focus-visible:ring-ring"
+            />
+            <p className="mt-2 text-xs text-muted-foreground">Matnni xohlagan payt tahrirlang. Qator tashlash uchun Enter bosing.</p>
+          </section>
+
+          <section className="panel rounded-2xl p-4">
+            <input
+              ref={backgroundInputRef}
+              type="file"
+              accept="image/*,video/mp4,video/webm,video/quicktime,.mp4,.webm,.mov"
+              className="sr-only"
+              aria-label="Video foni uchun rasm yoki video"
+              disabled={backgroundLoading || exportState.kind === "rendering"}
+              onChange={(event) => {
+                const file = event.target.files?.[0];
+                event.target.value = "";
+                if (file) void chooseBackground(file);
+              }}
+            />
+            <div className="flex items-center justify-between gap-3">
+              <div className="min-w-0">
+                <h2 className="text-sm font-semibold">Fon</h2>
+                <p className="mt-1 truncate text-xs text-muted-foreground">
+                  {backgroundLoading
+                    ? "Fon yuklanmoqda…"
+                    : background?.file.name ?? "Rasm yoki video qo‘shing · ixtiyoriy"}
+                </p>
+              </div>
+              <span className="grid size-9 shrink-0 place-items-center rounded-lg bg-muted text-muted-foreground">
+                {background?.kind === "video" ? <Film className="size-4" aria-hidden="true" /> : <ImagePlus className="size-4" aria-hidden="true" />}
+              </span>
+            </div>
+            <div className="mt-3 flex flex-wrap gap-2">
+              <button
+                type="button"
+                disabled={backgroundLoading || exportState.kind === "rendering"}
+                onClick={() => backgroundInputRef.current?.click()}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-border px-3 py-2 text-xs font-medium transition hover:bg-accent disabled:opacity-50"
+              >
+                <UploadCloud className="size-3.5" aria-hidden="true" />
+                {background ? "Fon faylini almashtirish" : "Rasm yoki video tanlash"}
+              </button>
+              {background && (
+                <button
+                  type="button"
+                  disabled={exportState.kind === "rendering"}
+                  onClick={removeBackground}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-border px-3 py-2 text-xs font-medium transition hover:bg-accent disabled:opacity-50"
+                >
+                  <Trash2 className="size-3.5" aria-hidden="true" /> Olib tashlash
+                </button>
+              )}
+            </div>
+            <p className="mt-2 text-[11px] text-muted-foreground">Rasm 20 MB, video 49 MB gacha.</p>
+            {backgroundError && <p role="alert" className="mt-2 text-sm text-destructive">{backgroundError}</p>}
+          </section>
+
+          <section className="panel min-w-0 rounded-2xl p-4">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h2 className="text-sm font-semibold">Caption uslublari</h2>
+                <p className="mt-1 text-xs text-muted-foreground">{CAPTION_STYLE_PRESETS.length} uslub · uchta ochiq manbadan</p>
+              </div>
+              <span className="rounded-lg border border-border px-2 py-1 font-mono text-[10px] text-muted-foreground">
+                {filteredStyles.length}
+              </span>
+            </div>
+            <label className="relative mt-3 block">
+              <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" aria-hidden="true" />
+              <input
+                type="search"
+                value={styleSearch}
+                onChange={(event) => setStyleSearch(event.currentTarget.value)}
+                placeholder="Uslub qidirish"
+                aria-label="Caption uslublarini qidirish"
+                className="w-full rounded-lg border border-border bg-background py-2 pl-9 pr-3 text-sm outline-none placeholder:text-muted-foreground focus-visible:ring-2 focus-visible:ring-ring"
+              />
+            </label>
+            <div className="mt-3 flex gap-1 overflow-x-auto pb-1" aria-label="Uslub manbasi">
+              {CAPTION_STYLE_SOURCES.map((source) => (
+                <button
+                  key={source.id}
+                  type="button"
+                  aria-pressed={activeSource === source.id}
+                  onClick={() => setActiveSource(source.id)}
+                  className={cn(
+                    "shrink-0 rounded-lg px-3 py-2 text-xs font-medium transition",
+                    activeSource === source.id ? "bg-primary text-primary-foreground" : "bg-muted/70 text-muted-foreground hover:text-foreground",
+                  )}
+                >
+                  {source.label}
+                  {source.id !== "all" && <span className="ml-1 opacity-70">{SOURCE_COUNT[source.id]}</span>}
+                </button>
+              ))}
+            </div>
+            <div className="mt-3 grid max-h-80 grid-cols-2 gap-2 overflow-y-auto pr-1 sm:grid-cols-3" role="group" aria-label="Caption uslubini tanlang">
+              {filteredStyles.map((preset) => {
+                const selected = selectedStyle.id === preset.id;
+                const sampleStyle = getCaptionTextStyle(preset);
+                const samplePlate = getCaptionPlateStyle(preset.effect, preset);
+                return (
+                  <button
+                    key={preset.id}
+                    type="button"
+                    aria-pressed={selected}
+                    onClick={() => {
+                      clearResult();
+                      setSelectedStyleId(preset.id);
+                    }}
+                    className={cn(
+                      "min-w-0 rounded-xl border p-2.5 text-left transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                      selected ? "border-primary bg-primary/10" : "border-border bg-background/35 hover:bg-accent/70",
+                    )}
+                  >
+                    <span className="grid h-12 place-items-center overflow-hidden rounded-lg bg-[#111318] px-2 text-center">
+                      <span className="line-clamp-2 max-w-full text-[11px] leading-tight" style={sampleStyle}>
+                        <span style={samplePlate}>{preset.name}</span>
+                      </span>
+                    </span>
+                    <span className="mt-2 block truncate text-xs font-medium">{preset.name}</span>
+                    <span className="mt-0.5 block truncate text-[10px] text-muted-foreground">
+                      {preset.sourceLabel} · {preset.kind === "template" ? "shablon" : preset.kind === "animation" ? "animatsiya" : "preset"}
+                    </span>
+                  </button>
+                );
+              })}
+              {filteredStyles.length === 0 && (
+                <p className="col-span-full py-8 text-center text-sm text-muted-foreground">Mos uslub topilmadi.</p>
+              )}
+            </div>
+            <p className="mt-3 text-[10px] leading-relaxed text-muted-foreground">
+              Tanlangan uslubning ranglari va ko‘rinishi qo‘llanadi. Animatsiya uslublari matn blokiga mos kirish effektini ishlatadi.
+            </p>
+          </section>
+
+          <section className="panel sticky bottom-3 z-20 rounded-2xl p-3">
+            {exportState.kind === "rendering" && (
+              <div className="mb-3" aria-live="polite">
+                <div className="flex items-center justify-between text-xs">
+                  <span>MP4 yaratilmoqda…</span><span className="font-mono text-muted-foreground">{Math.round(exportState.progress * 100)}%</span>
+                </div>
+                <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-muted" role="progressbar" aria-label="Video tayyorlanishi" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(exportState.progress * 100)}>
+                  <div className="h-full rounded-full bg-primary transition-[width]" style={{ width: `${exportState.progress * 100}%` }} />
+                </div>
+              </div>
+            )}
+            {exportState.kind === "error" && (
+              <div role="alert" className="mb-3 rounded-lg border border-destructive/40 bg-destructive/10 p-3">
+                <p className="text-sm font-medium">{exportState.message}</p>
+                {exportState.detail && <p className="mt-1 break-words font-mono text-[10px] text-muted-foreground">{exportState.detail}</p>}
+              </div>
+            )}
+            <button
+              type="button"
+              disabled={!text.trim() || exportState.kind === "rendering" || backgroundLoading}
+              onClick={() => void createVideo()}
+              className="btn-primary flex w-full items-center justify-center gap-2 rounded-xl px-4 py-3 text-sm font-semibold disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              {exportState.kind === "rendering" ? <Loader2 className="size-4 animate-spin" aria-hidden="true" /> : <RefreshCw className="size-4" aria-hidden="true" />}
+              {exportState.kind === "rendering" ? "Video yaratilmoqda…" : result ? "Qayta yaratish" : "MP4 yaratish"}
+            </button>
+          </section>
+
+          {result && (
+            <section className="panel rounded-2xl p-4">
+              <div className="flex items-center justify-between gap-3">
+                <h2 className="text-sm font-semibold">Tayyor video</h2>
+                <span className="text-xs text-muted-foreground">{result.sizeMb} MB</span>
+              </div>
+              <div className="mx-auto mt-3 max-w-[260px] overflow-hidden rounded-xl bg-black" style={{ aspectRatio: `${result.width} / ${result.height}` }}>
+                <video src={result.url} controls playsInline preload="metadata" className="size-full object-contain" aria-label="Tayyor matnli video" />
+              </div>
+              <p className="mt-3 truncate text-xs text-muted-foreground">{result.fileName}</p>
+              <a
+                href={result.url}
+                download={result.fileName}
+                className="btn-primary mt-3 flex w-full items-center justify-center gap-2 rounded-xl px-4 py-3 text-sm font-semibold"
+              >
+                <Download className="size-4" aria-hidden="true" /> MP4 yuklab olish
+              </a>
+            </section>
+          )}
+        </div>
+      </div>
+      <video
+        ref={backgroundVideoRef}
+        src={background?.kind === "video" ? background.url : undefined}
+        muted
+        playsInline
+        preload="auto"
+        aria-hidden="true"
+        tabIndex={-1}
+        className="pointer-events-none fixed size-px opacity-0"
+      />
+    </section>
+  );
+}

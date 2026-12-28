@@ -4,9 +4,9 @@ import { Brand, UsageBadge } from "@/components/studio/Brand";
 import { Studio } from "@/components/studio/Studio";
 import { studioStatusQuery } from "@/lib/studio/status-query";
 
-const TITLE = "JustCup — qo‘shiqdan kod uslubidagi video";
+const TITLE = "JustCup — matn va qo‘shiqdan video";
 const DESCRIPTION =
-  "Qo‘shiq yoki video yuklang: JustCup so‘zlarini aniqlab, ularni kod kabi yozib chiqadigan vertikal MP4 videoni o‘zi tayyorlaydi.";
+  "Qo‘shiq yoki video yuklang, yoki oddiy matn yozing. JustCup yozuvli MP4 videoni tayyorlaydi.";
 
 // The home route ships no og:image, so serve-time hosting can inject the project's social preview.
 export const Route = createFileRoute("/")({
@@ -37,7 +37,7 @@ function Index() {
         <Brand />
         <div className="flex items-center justify-between gap-3">
           <h1 className="text-xl leading-tight font-semibold tracking-tight">
-            Qo‘shiqdan <span className="text-primary">video</span>
+            Qo‘shiq va matndan <span className="text-primary">video</span>
           </h1>
           <UsageBadge status={status} />
         </div>

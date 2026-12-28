@@ -22,6 +22,7 @@ import {
   getThemeRoleColors,
   type LyricStyle,
 } from "./lyric-style";
+import type { CaptionStylePreset } from "./caption-style-catalog";
 import {
   DEFAULT_VIDEO_CARD_TRANSITION,
   DEFAULT_VIDEO_CARDS,
@@ -50,6 +51,20 @@ export type RenderOptions = {
   videoTransition?: VideoCardTransition;
   audioFadeInDuration?: number;
   audioFadeOutDuration?: number;
+};
+
+export type TextRenderOptions = {
+  text: string;
+  width: number;
+  height: number;
+  duration: number;
+  bitrate: number;
+  textSize: number;
+  style: CaptionStylePreset;
+  onProgress: (fraction: number) => void;
+  signal?: AbortSignal;
+  backgroundImage?: HTMLImageElement | null;
+  backgroundVideo?: HTMLVideoElement | null;
 };
 
 const FPS = 30;
@@ -887,6 +902,307 @@ export async function renderVideo(options: RenderOptions): Promise<Blob> {
     }
     const closingSilence = silenceAudio(closingDuration, channels, audio.sampleRate);
     if (closingSilence) await audioSource.add(closingSilence);
+    await output.finalize();
+  } catch (error) {
+    await output.cancel().catch(() => undefined);
+    if (error instanceof StudioError || (error instanceof DOMException && error.name === "AbortError")) throw error;
+    throw new StudioError(
+      "Videoni yozishda xatolik yuz berdi. Pastroq sifatni tanlab qayta urinib ko‘ring.",
+      error instanceof Error ? `${error.name}: ${error.message}` : String(error),
+    );
+  }
+  onProgress(1);
+  const buffer = output.target.buffer;
+  if (!buffer) throw new StudioError("Video fayli bo‘sh chiqdi.", "BufferTarget.buffer null");
+  return new Blob([buffer], { type: "video/mp4" });
+}
+
+function wrapCaptionText(
+  context: CanvasRenderingContext2D,
+  text: string,
+  maxWidth: number,
+): string[] {
+  const lines: string[] = [];
+  for (const paragraph of text.split(/\r?\n/)) {
+    const words = paragraph.trim().split(/\s+/).filter(Boolean);
+    if (words.length === 0) {
+      lines.push("");
+      continue;
+    }
+    let line = "";
+    for (const word of words) {
+      const candidate = line ? `${line} ${word}` : word;
+      if (!line || context.measureText(candidate).width <= maxWidth) {
+        line = candidate;
+      } else {
+        lines.push(line);
+        line = word;
+      }
+    }
+    if (line) lines.push(line);
+  }
+  return lines;
+}
+
+function drawTextCaption(
+  context: CanvasRenderingContext2D,
+  text: string,
+  time: number,
+  style: CaptionStylePreset,
+  textSize: number,
+  width: number,
+  height: number,
+): void {
+  const displayedText = style.uppercase ? text.toLocaleUpperCase() : text;
+  const characters = [...displayedText];
+  const visibleCharacterCount =
+    style.motion === "typewriter" ? Math.ceil(characters.length * Math.min(1, time / 1.1)) : characters.length;
+  const captionText =
+    style.motion === "typewriter" && visibleCharacterCount < characters.length
+      ? `${characters.slice(0, visibleCharacterCount).join("")}▏`
+      : displayedText;
+  const maxWidth = width * 0.84;
+  const baseFontSize = Math.min(width * 0.075, height * 0.045) * (textSize / 100);
+  const fontWeight = style.fontWeight;
+  const fontStyle = style.italic ? "italic " : "";
+  let fontSize = baseFontSize;
+  let lines: string[] = [];
+
+  for (let attempt = 0; attempt < 8; attempt++) {
+    context.font = `${fontStyle}${fontWeight} ${fontSize}px ${style.fontFamily}`;
+    lines = wrapCaptionText(context, captionText, maxWidth);
+    if (lines.length <= 10) break;
+    fontSize *= 0.88;
+  }
+  if (lines.length > 10) {
+    lines.length = 10;
+    lines[9] = `${lines[9]?.trimEnd() ?? ""}…`;
+  }
+  if (lines.length === 0) return;
+
+  const lineHeight = fontSize * 1.2;
+  const textHeight = Math.max(fontSize, lines.length * lineHeight);
+  const centerY =
+    style.position === "top"
+      ? height * 0.22
+      : style.position === "center"
+        ? height * 0.5
+        : height * 0.76;
+  const firstY = centerY - textHeight / 2 + lineHeight / 2;
+  const anchorX = style.alignment === "left" ? width * 0.08 : width / 2;
+  const lineWidths = lines.map((line) => context.measureText(line).width);
+  const boxWidth = Math.min(maxWidth, Math.max(...lineWidths, fontSize));
+  const paddingX = fontSize * 0.28;
+  const paddingY = fontSize * 0.2;
+  const boxX = style.alignment === "left" ? anchorX - paddingX : anchorX - boxWidth / 2 - paddingX;
+  const boxY = firstY - lineHeight / 2 - paddingY;
+  const boxHeight = lineHeight * lines.length + paddingY * 2;
+  const scaleProgress = Math.min(1, time / 0.38);
+  const easedScale = 1 - (1 - scaleProgress) ** 3;
+  const scale =
+    style.motion === "bounce"
+      ? 0.78 + 0.22 * easedScale + Math.sin(Math.min(1, time / 0.38) * Math.PI) * 0.08
+      : style.motion === "scale"
+        ? 0.66 + 0.34 * easedScale
+        : 1;
+  const introOffset = style.motion === "rise" ? (1 - easedScale) * height * 0.035 : 0;
+  const flickerAlpha =
+    style.motion === "flicker" && time < 0.8 ? 0.65 + 0.35 * Math.abs(Math.sin(time * 27)) : 1;
+
+  context.save();
+  context.globalAlpha = flickerAlpha;
+  context.translate(width / 2, centerY);
+  context.scale(scale, scale);
+  context.translate(-width / 2, -centerY + introOffset);
+
+  if (style.motion === "spotlight" || style.effect === "glow") {
+    const glow = context.createRadialGradient(anchorX, centerY, fontSize * 0.1, anchorX, centerY, width * 0.38);
+    glow.addColorStop(0, `${style.accentColor}44`);
+    glow.addColorStop(1, `${style.accentColor}00`);
+    context.fillStyle = glow;
+    context.fillRect(0, 0, width, height);
+  }
+
+  if (style.motion === "spotlight") {
+    const light = context.createRadialGradient(anchorX, centerY, 0, anchorX, centerY, width * 0.26);
+    light.addColorStop(0, `${style.accentColor}33`);
+    light.addColorStop(1, `${style.accentColor}00`);
+    context.fillStyle = light;
+    context.fillRect(0, 0, width, height);
+  }
+
+  const hasPlate = ["pill", "marker", "comic", "terminal", "sticker"].includes(style.effect);
+  if (hasPlate && style.effect === "marker") {
+    lines.forEach((line, index) => {
+      const lineWidth = Math.min(maxWidth, lineWidths[index] ?? 0);
+      const lineX = style.alignment === "left" ? anchorX - paddingX : anchorX - lineWidth / 2 - paddingX;
+      const lineY = firstY + index * lineHeight - fontSize * 0.56;
+      context.fillStyle = style.accentColor;
+      roundRect(context, lineX, lineY, lineWidth + paddingX * 2, fontSize * 1.12, fontSize * 0.08);
+      context.fill();
+    });
+  } else if (hasPlate) {
+    context.save();
+    context.shadowColor = "rgba(0,0,0,0.5)";
+    context.shadowBlur = fontSize * 0.18;
+    context.shadowOffsetY = fontSize * 0.06;
+    context.fillStyle = style.effect === "comic" ? style.accentColor : style.effect === "sticker" ? "#fffdf7" : style.plateColor;
+    roundRect(
+      context,
+      boxX,
+      boxY,
+      boxWidth + paddingX * 2,
+      boxHeight,
+      style.effect === "pill" ? fontSize * 0.58 : fontSize * 0.16,
+    );
+    context.fill();
+    context.restore();
+    if (style.effect === "terminal" || style.effect === "comic") {
+      context.strokeStyle = style.effect === "comic" ? "#101114" : style.accentColor;
+      context.lineWidth = Math.max(2, fontSize * 0.045);
+      roundRect(
+        context,
+        boxX,
+        boxY,
+        boxWidth + paddingX * 2,
+        boxHeight,
+        style.effect === "comic" ? fontSize * 0.08 : fontSize * 0.16,
+      );
+      context.stroke();
+    }
+  }
+
+  context.font = `${fontStyle}${fontWeight} ${fontSize}px ${style.fontFamily}`;
+  context.textAlign = style.alignment;
+  context.textBaseline = "middle";
+  context.lineJoin = "round";
+  context.shadowOffsetX = 0;
+  context.shadowOffsetY = Math.max(2, fontSize * 0.04);
+  context.shadowBlur = style.motion === "glow" ? fontSize * (0.24 + Math.sin(time * 4) * 0.08) : fontSize * 0.09;
+  context.shadowColor = style.effect === "glow" ? style.accentColor : "rgba(0,0,0,0.88)";
+
+  lines.forEach((line, index) => {
+    const y = firstY + index * lineHeight;
+    const waveOffset = style.motion === "wave" ? Math.sin(time * 5 + index * 0.8) * fontSize * 0.06 : 0;
+    const isDarkPlate = ["comic", "marker", "sticker"].includes(style.effect);
+    context.fillStyle = isDarkPlate ? "#111111" : style.textColor;
+    if (style.effect === "gradient" || style.motion === "rainbow") {
+      const gradient = context.createLinearGradient(anchorX - boxWidth / 2, y, anchorX + boxWidth / 2, y);
+      if (style.motion === "rainbow") {
+        const hue = Math.round((time * 84) % 360);
+        gradient.addColorStop(0, `hsl(${hue}, 100%, 70%)`);
+        gradient.addColorStop(0.5, `hsl(${(hue + 120) % 360}, 100%, 82%)`);
+        gradient.addColorStop(1, `hsl(${(hue + 240) % 360}, 100%, 70%)`);
+      } else {
+        gradient.addColorStop(0, style.accentColor);
+        gradient.addColorStop(0.5, "#fffdf7");
+        gradient.addColorStop(1, style.accentColor);
+      }
+      context.fillStyle = gradient;
+    }
+    if (style.motion === "blur") {
+      const blur = Math.max(0, 1 - Math.min(1, time / 0.65)) * fontSize * 0.45;
+      context.filter = blur > 0 ? `blur(${blur.toFixed(1)}px)` : "none";
+    }
+    if (style.effect === "outline") {
+      context.strokeStyle = style.accentColor;
+      context.lineWidth = Math.max(3, fontSize * 0.1);
+      context.strokeText(line, anchorX, y + waveOffset, maxWidth);
+    }
+    if (style.motion === "karaoke" && line.trim()) {
+      const words = line.split(/\s+/);
+      const lastWord = words.pop() ?? "";
+      const baseText = words.length > 0 ? `${words.join(" ")} ` : "";
+      const baseWidth = context.measureText(baseText).width;
+      const lastWordWidth = context.measureText(lastWord).width;
+      const textStart = style.alignment === "left" ? anchorX : anchorX - (baseWidth + lastWordWidth) / 2;
+      context.textAlign = "left";
+      if (baseText) context.fillText(baseText, textStart, y + waveOffset, maxWidth);
+      context.fillStyle = style.accentColor;
+      context.fillText(lastWord, textStart + baseWidth, y + waveOffset, maxWidth - baseWidth);
+      context.textAlign = style.alignment;
+    } else {
+      context.fillText(line, anchorX, y + waveOffset, maxWidth);
+    }
+  });
+  context.restore();
+}
+
+export async function renderTextVideo(options: TextRenderOptions): Promise<Blob> {
+  const {
+    text,
+    width,
+    height,
+    duration,
+    bitrate,
+    textSize,
+    style,
+    onProgress,
+    signal,
+  } = options;
+  if (typeof VideoEncoder === "undefined") {
+    throw new StudioError(
+      "Bu brauzer video eksportni qo‘llab-quvvatlamaydi. Chrome, Edge yoki yangi Safari’da ochib ko‘ring.",
+      "WebCodecs (VideoEncoder) mavjud emas",
+    );
+  }
+  const fontStyle = style.italic ? "italic " : "";
+  await document.fonts.load(`${fontStyle}${style.fontWeight} 40px ${style.fontFamily}`).catch(() => []);
+
+  const format = new Mp4OutputFormat({ fastStart: "in-memory" });
+  const videoCodec = await getFirstEncodableVideoCodec(format.getSupportedVideoCodecs(), {
+    width,
+    height,
+    bitrate,
+  });
+  if (!videoCodec) {
+    throw new StudioError(
+      "Qurilmangiz bu sifatda video yoza olmadi. Pastroq sifatni tanlang.",
+      `${width}×${height} uchun video kodek topilmadi`,
+    );
+  }
+
+  const canvas = document.createElement("canvas");
+  canvas.width = width;
+  canvas.height = height;
+  const context = canvas.getContext("2d", { alpha: false });
+  if (!context) throw new StudioError("Brauzer video chizishni qo‘llab-quvvatlamadi.", "canvas 2d context yo‘q");
+  const backgroundImage = options.backgroundImage ?? null;
+  const backgroundVideo = options.backgroundVideo ?? null;
+  if (backgroundVideo) {
+    backgroundVideo.pause();
+    await waitForVideoFrame(backgroundVideo);
+  }
+
+  const output = new Output({ format, target: new BufferTarget() });
+  const videoSource = new CanvasSource(canvas, { codec: videoCodec, bitrate, keyFrameInterval: 2 });
+  output.addVideoTrack(videoSource, { frameRate: FPS });
+  const frames = Math.max(1, Math.ceil(duration * FPS));
+
+  try {
+    await output.start();
+    for (let frame = 0; frame < frames; frame++) {
+      if (signal?.aborted) throw new DOMException("Bekor qilindi", "AbortError");
+      const time = frame / FPS;
+      if (backgroundVideo) await seekBackgroundVideo(backgroundVideo, time);
+      if (backgroundVideo) {
+        drawBackgroundMedia(context, backgroundVideo, width, height);
+      } else if (backgroundImage) {
+        drawBackgroundMedia(context, backgroundImage, width, height);
+      } else {
+        const fill = context.createLinearGradient(0, 0, width, height);
+        fill.addColorStop(0, "#171921");
+        fill.addColorStop(1, "#08090c");
+        context.fillStyle = fill;
+        context.fillRect(0, 0, width, height);
+      }
+      drawTextCaption(context, text, time, style, textSize, width, height);
+      await videoSource.add(time, 1 / FPS);
+      if (frame % 6 === 0) {
+        onProgress(frame / frames);
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      }
+    }
     await output.finalize();
   } catch (error) {
     await output.cancel().catch(() => undefined);

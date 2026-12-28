@@ -616,3 +616,23 @@ describe("saved studio project library", () => {
     ).toBe(false);
   });
 });
+
+describe("editable caption style catalog", () => {
+  it("includes every imported Captioncat, Remotion Captioneer and Tscaps style", async () => {
+    const { CAPTION_STYLE_COUNTS, CAPTION_STYLE_PRESETS, getCaptionStylePreset } = await import(
+      "@/lib/studio/caption-style-catalog"
+    );
+    const ids = CAPTION_STYLE_PRESETS.map((preset) => preset.id);
+
+    expect(CAPTION_STYLE_COUNTS).toEqual({
+      captioncat: 36,
+      "remotion-captioneer": 37,
+      tscaps: 56,
+    });
+    expect(CAPTION_STYLE_PRESETS).toHaveLength(129);
+    expect(new Set(ids).size).toBe(ids.length);
+    expect(getCaptionStylePreset("captioncat:preset:apple-music")?.name).toBe("Apple Music");
+    expect(getCaptionStylePreset("remotion-captioneer:animation:word-highlight")).toBeDefined();
+    expect(getCaptionStylePreset("tscaps:template:ziggy")?.name).toBe("Ziggy");
+  });
+});
