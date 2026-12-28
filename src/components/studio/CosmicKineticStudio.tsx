@@ -267,10 +267,10 @@ function animateScene(
     layer.main.visible = isVisible;
     layer.ghost.visible = isVisible && effect === "ghost-zoom" && isCurrent;
     layer.farGhost.visible = isVisible && effect === "ghost-zoom" && isCurrent;
-    if (!isVisible) continue;
+    if (!isVisible) return;
 
     const word = words[index];
-    if (!word) continue;
+    if (!word) return;
     const entryDuration = Math.min(0.48, Math.max(0.16, word.end - word.start));
     const progress = easeOutCubic((time - word.start) / entryDuration);
     const fitScale = Math.min(1.25, 3.6 / Number(layer.main.userData["baseWidth"] || 1));
