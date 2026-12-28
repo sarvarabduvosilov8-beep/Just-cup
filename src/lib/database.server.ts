@@ -12,13 +12,19 @@ export type StudioProjectRecord = {
   background_path: string | null;
   background_kind: string | null;
   background_file_name: string | null;
+  render_path: string | null;
+  render_file_name: string | null;
+  render_size: number | null;
   lines: unknown;
   settings: unknown;
   created_at: string;
   updated_at: string;
 };
 
-export type StudioProjectInput = Omit<StudioProjectRecord, "created_at" | "updated_at">;
+export type StudioProjectInput = Omit<
+  StudioProjectRecord,
+  "created_at" | "updated_at" | "render_path" | "render_file_name" | "render_size"
+>;
 
 type LegacyDailyUsageRecord = {
   visitor_key: string;
@@ -81,6 +87,9 @@ async function ensureSchema(): Promise<void> {
           background_path text,
           background_kind text,
           background_file_name text,
+          render_path text,
+          render_file_name text,
+          render_size integer,
           lines jsonb NOT NULL,
           settings jsonb NOT NULL,
           created_at timestamptz NOT NULL DEFAULT now(),
@@ -92,6 +101,9 @@ async function ensureSchema(): Promise<void> {
           )
         )
       `;
+      await sql`ALTER TABLE public.studio_projects ADD COLUMN IF NOT EXISTS render_path text`;
+      await sql`ALTER TABLE public.studio_projects ADD COLUMN IF NOT EXISTS render_file_name text`;
+      await sql`ALTER TABLE public.studio_projects ADD COLUMN IF NOT EXISTS render_size integer`;
       await sql`
         CREATE INDEX IF NOT EXISTS studio_projects_owner_updated_idx
         ON public.studio_projects (owner_key, updated_at DESC)
@@ -221,13 +233,19 @@ export async function readDailyUsageSince(day: string): Promise<DailyUsageRecord
 
 type StudioProjectListRecord = Pick<
   StudioProjectRecord,
-  "id" | "title" | "source_file_name" | "background_file_name" | "updated_at"
+  | "id"
+  | "title"
+  | "source_file_name"
+  | "background_file_name"
+  | "render_file_name"
+  | "render_size"
+  | "updated_at"
 >;
 
 export async function listStudioProjectRecords(ownerKey: string): Promise<StudioProjectListRecord[]> {
   await ensureSchema();
   const rows = await database()`
-    SELECT id, title, source_file_name, background_file_name, updated_at::text AS updated_at
+    SELECT id, title, source_file_name, background_file_name, render_file_name, render_size, updated_at::text AS updated_at
     FROM public.studio_projects
     WHERE owner_key = ${ownerKey}
     ORDER BY updated_at DESC
@@ -244,13 +262,27 @@ export async function getStudioProjectRecord(
   const rows = await database()`
     SELECT
       id, owner_key, title, source_file_name, audio_path, background_path,
-      background_kind, background_file_name, lines, settings,
-      created_at::text AS created_at, updated_at::text AS updated_at
+      background_kind, background_file_name, render_path, render_file_name, render_size,
+      lines, settings, created_at::text AS created_at, updated_at::text AS updated_at
     FROM public.studio_projects
     WHERE owner_key = ${ownerKey} AND id = ${id}::uuid
     LIMIT 1
   `;
   return (rows[0] as unknown as StudioProjectRecord | undefined) ?? null;
+}
+
+export async function getStudioProjectVideoRecord(
+  ownerKey: string,
+  id: string,
+): Promise<Pick<StudioProjectRecord, "id" | "title" | "source_file_name" | "audio_path"> | null> {
+  await ensureSchema();
+  const rows = await database()`
+    SELECT id, title, source_file_name, audio_path
+    FROM public.studio_projects
+    WHERE owner_key = ${ownerKey} AND id = ${id}::uuid
+    LIMIT 1
+  `;
+  return (rows[0] as unknown as Pick<StudioProjectRecord, "id" | "title" | "source_file_name" | "audio_path"> | undefined) ?? null;
 }
 
 export async function saveStudioProjectRecord(
@@ -274,32 +306,79 @@ export async function saveStudioProjectRecord(
       background_path = EXCLUDED.background_path,
       background_kind = EXCLUDED.background_kind,
       background_file_name = EXCLUDED.background_file_name,
+      render_path = NULL,
+      render_file_name = NULL,
+      render_size = NULL,
       lines = EXCLUDED.lines,
       settings = EXCLUDED.settings,
       updated_at = now()
     WHERE studio_projects.owner_key = EXCLUDED.owner_key
     RETURNING
       id, owner_key, title, source_file_name, audio_path, background_path,
-      background_kind, background_file_name, lines, settings,
-      created_at::text AS created_at, updated_at::text AS updated_at
+      background_kind, background_file_name, render_path, render_file_name, render_size,
+      lines, settings, created_at::text AS created_at, updated_at::text AS updated_at
   `;
   const project = rows[0] as unknown as StudioProjectRecord | undefined;
   if (!project) throw new Error("Loyiha saqlanmadi. Qayta urinib ko‘ring.");
   const previousPaths = existing
-    ? [existing.audio_path, existing.background_path].filter((path): path is string => Boolean(path))
+    ? [existing.audio_path, existing.background_path, existing.render_path].filter(
+        (path): path is string => Boolean(path),
+      )
     : [];
   return { project, previousPaths };
+}
+
+export type StudioProjectRenderRecord = Pick<
+  StudioProjectRecord,
+  "id" | "title" | "render_path" | "render_file_name" | "render_size"
+>;
+
+export async function getStudioProjectRenderRecord(
+  ownerKey: string,
+  id: string,
+): Promise<StudioProjectRenderRecord | null> {
+  await ensureSchema();
+  const rows = await database()`
+    SELECT id, title, render_path, render_file_name, render_size
+    FROM public.studio_projects
+    WHERE owner_key = ${ownerKey} AND id = ${id}::uuid
+    LIMIT 1
+  `;
+  return (rows[0] as unknown as StudioProjectRenderRecord | undefined) ?? null;
+}
+
+export async function saveStudioProjectRenderRecord(
+  ownerKey: string,
+  id: string,
+  renderPath: string,
+  renderFileName: string,
+  renderSize: number,
+): Promise<{ previousPath: string | null }> {
+  const existing = await getStudioProjectRenderRecord(ownerKey, id);
+  if (!existing) throw new Error("Loyiha kutubxonada topilmadi.");
+  const rows = await database()`
+    UPDATE public.studio_projects
+    SET render_path = ${renderPath}, render_file_name = ${renderFileName}, render_size = ${renderSize}, updated_at = now()
+    WHERE owner_key = ${ownerKey} AND id = ${id}::uuid
+    RETURNING id
+  `;
+  if (rows.length === 0) throw new Error("MP4 loyiha bilan saqlanmadi.");
+  return { previousPath: existing.render_path };
 }
 
 export async function deleteStudioProjectRecord(
   ownerKey: string,
   id: string,
-): Promise<{ audio_path: string; background_path: string | null } | null> {
+): Promise<{ audio_path: string; background_path: string | null; render_path: string | null } | null> {
   await ensureSchema();
   const rows = await database()`
     DELETE FROM public.studio_projects
     WHERE owner_key = ${ownerKey} AND id = ${id}::uuid
-    RETURNING audio_path, background_path
+    RETURNING audio_path, background_path, render_path
   `;
-  return (rows[0] as { audio_path: string; background_path: string | null } | undefined) ?? null;
+  return (
+    rows[0] as
+      | { audio_path: string; background_path: string | null; render_path: string | null }
+      | undefined
+  ) ?? null;
 }

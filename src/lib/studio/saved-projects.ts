@@ -10,6 +10,7 @@ export const STUDIO_LIBRARY_TOKEN_KEY = "justcup.project-library-key.v1";
 
 const ownerTokenSchema = z.string().regex(/^[0-9a-f]{64}$/);
 const projectIdSchema = z.string().uuid();
+export const MAX_SAVED_RENDER_VIDEO_BYTES = 300 * 1024 * 1024;
 const roleSchema = z.enum(["comment", "first", "plain", "arg", "pronoun", "punct"]);
 
 export const savedCodeLineSchema = z.object({
@@ -81,6 +82,12 @@ export const savedProjectIdInputSchema = z.object({
   id: projectIdSchema,
 });
 
+export const saveRenderedProjectInputSchema = savedProjectIdInputSchema.extend({
+  path: z.string().min(1).max(400),
+  fileName: z.string().min(1).max(160),
+  size: z.number().int().positive(),
+});
+
 export const cleanupSavedProjectAssetsInputSchema = savedProjectIdInputSchema.extend({
   paths: z.array(z.string().min(1).max(400)).max(2),
 });
@@ -88,16 +95,35 @@ export const cleanupSavedProjectAssetsInputSchema = savedProjectIdInputSchema.ex
 export const createProjectAssetInputSchema = z.object({
   ownerToken: ownerTokenSchema,
   id: projectIdSchema,
-  asset: z.enum(["audio", "background"]),
+  asset: z.enum(["audio", "background", "render"]),
   kind: z.enum(["audio", "image", "video"]),
   fileName: z.string().min(1).max(160),
   contentType: z.string().min(1).max(120),
   size: z.number().int().positive(),
-}).refine(
-  ({ asset, kind }) =>
-    asset === "audio" ? kind === "audio" || kind === "video" : kind === "image" || kind === "video",
-  { message: "Asset kind does not match the project asset.", path: ["kind"] },
-);
+}).superRefine(({ asset, kind, fileName, contentType, size }, context) => {
+  const validKind = asset === "audio"
+    ? kind === "audio" || kind === "video"
+    : asset === "render"
+      ? kind === "video"
+      : kind === "image" || kind === "video";
+  if (!validKind) {
+    context.addIssue({ code: "custom", message: "Asset kind does not match the project asset.", path: ["kind"] });
+  }
+
+  const validType = asset === "audio"
+    ? contentType.startsWith("audio/") || contentType.startsWith("video/")
+    : asset === "render"
+      ? contentType === "video/mp4" && /\.mp4$/i.test(fileName)
+      : kind === "image"
+        ? contentType.startsWith("image/")
+        : contentType.startsWith("video/");
+  if (!validType) {
+    context.addIssue({ code: "custom", message: "Asset content type does not match the project asset.", path: ["contentType"] });
+  }
+  if (asset === "render" && size > MAX_SAVED_RENDER_VIDEO_BYTES) {
+    context.addIssue({ code: "custom", message: "Rendered MP4 exceeds the saved asset limit.", path: ["size"] });
+  }
+});
 
 export type SavedProjectSettings = z.infer<typeof savedProjectSettingsSchema> & {
   quality: QualityId;
@@ -115,8 +141,14 @@ export type SavedProjectSummary = {
   title: string;
   sourceFileName: string;
   backgroundFileName: string | null;
+  renderFileName: string | null;
+  renderSize: number | null;
   updatedAt: string;
 };
+
+export function isSavedSourceVideo(fileName: string): boolean {
+  return /\.(mp4|mov|webm|m4v)$/i.test(fileName);
+}
 
 export function getStudioLibraryToken(
   storage: Pick<Storage, "getItem" | "setItem">,

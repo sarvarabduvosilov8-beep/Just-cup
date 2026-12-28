@@ -3,6 +3,7 @@ import { buildCodeLines, shiftCodeLineStart } from "@/lib/studio/code-lines";
 import {
   getStudioLibraryToken,
   STUDIO_LIBRARY_TOKEN_KEY,
+  MAX_SAVED_RENDER_VIDEO_BYTES,
   createProjectAssetInputSchema,
   saveStudioProjectSchema,
   savedProjectSettingsSchema,
@@ -319,7 +320,7 @@ describe("telegram bot replies", () => {
   it("answers a song with a button that opens the studio with that song", async () => {
     const { replyForUpdate } = await import("@/lib/studio/bot-replies");
     const reply = replyForUpdate({ message: { chat, audio: { file_id: "AbC_123-xyz", file_size: 1000, title: "My Song" } } }, app);
-    const button = reply?.reply_markup?.inline_keyboard[0]?.[0];
+    const button = reply?.reply_markup && "inline_keyboard" in reply.reply_markup ? reply.reply_markup.inline_keyboard[0]?.[0] : undefined;
     expect(button && "web_app" in button ? button.web_app.url : null).toBe(`${app}?tgfile=AbC_123-xyz&tgname=My%20Song.mp3`);
   });
 
@@ -330,10 +331,28 @@ describe("telegram bot replies", () => {
     expect(replyForUpdate({ message: { chat: { id: 5, type: "group" }, text: "/start" } }, app)).toBeNull();
   });
 
-  it("opens the studio on /start", async () => {
+  it("opens a compact studio and library menu on /start", async () => {
     const { replyForUpdate } = await import("@/lib/studio/bot-replies");
     const reply = replyForUpdate({ message: { chat, text: "/start" } }, app);
-    expect(reply?.reply_markup?.inline_keyboard[0]?.[0]).toEqual({ text: "🚀 Studiyani ochish", web_app: { url: app } });
+    const markup = reply?.reply_markup;
+    expect(markup && "keyboard" in markup ? markup.keyboard[0] : []).toEqual([
+      { text: "🎬 Studiya", web_app: { url: app } },
+      { text: "📚 Kutubxona", web_app: { url: `${app}?library=send` } },
+    ]);
+  });
+
+  it("shows admin-only controls only in the admin keyboard and routes /library", async () => {
+    const { botActionForText, replyForUpdate } = await import("@/lib/studio/bot-replies");
+    const reply = replyForUpdate({ message: { chat, text: "/start" } }, app, true);
+    const markup = reply?.reply_markup;
+    expect(markup && "keyboard" in markup ? markup.keyboard[1] : []).toEqual([
+      { text: "📊 7 kunlik statistika" },
+      { text: "⚙️ Botni sozlash" },
+    ]);
+    expect(botActionForText("📊 7 kunlik statistika")).toBe("/stats");
+    expect(botActionForText("⚙️ Botni sozlash")).toBe("/setup");
+    const library = replyForUpdate({ message: { chat, text: "/library" } }, app);
+    expect(library?.text).toContain("tayyor MP4");
   });
 });
 
@@ -358,7 +377,7 @@ it("accepts audio and video documents by filename when Telegram omits MIME type"
     "https://example.test/",
   );
   expect(reply?.text).toContain("Qabul qildim");
-  expect(reply?.reply_markup?.inline_keyboard[0]?.[0]).toEqual({
+  expect(reply?.reply_markup && "inline_keyboard" in reply.reply_markup ? reply.reply_markup.inline_keyboard[0]?.[0] : undefined).toEqual({
     text: "🎬 Videoni yasash",
     web_app: { url: "https://example.test/?tgfile=document_file_id_123&tgname=track.mp3" },
   });
@@ -372,7 +391,7 @@ describe("telegram media filenames", () => {
       { message: { chat: { id: 12, type: "private" }, audio: { file_id: "audio_file_12345", title: "My Track", mime_type: "audio/mpeg" } } },
       "https://example.test/",
     );
-    const button = reply?.reply_markup?.inline_keyboard[0]?.[0];
+    const button = reply?.reply_markup && "inline_keyboard" in reply.reply_markup ? reply.reply_markup.inline_keyboard[0]?.[0] : undefined;
     expect(button && "web_app" in button ? button.web_app.url : "").toContain("tgname=My%20Track.mp3");
   });
 
@@ -382,7 +401,7 @@ describe("telegram media filenames", () => {
       { message: { chat: { id: 12, type: "private" }, document: { file_id: "audio_file_12345", file_name: "../../bad name.mp3", mime_type: "audio/mpeg" } } },
       "https://example.test/",
     );
-    const button = reply?.reply_markup?.inline_keyboard[0]?.[0];
+    const button = reply?.reply_markup && "inline_keyboard" in reply.reply_markup ? reply.reply_markup.inline_keyboard[0]?.[0] : undefined;
     const url = button && "web_app" in button ? button.web_app.url : "";
     expect(url).toContain("tgname=..-..-bad%20name.mp3");
     expect(url).not.toContain("%2F");
@@ -436,7 +455,7 @@ describe("Telegram bot command and file identifiers", () => {
       { message: { chat: { id: 5, type: "private" }, audio: { file_id: "file+id=with/chars_123", title: "Track" } } },
       "https://example.test/",
     );
-    const button = reply?.reply_markup?.inline_keyboard[0]?.[0];
+    const button = reply?.reply_markup && "inline_keyboard" in reply.reply_markup ? reply.reply_markup.inline_keyboard[0]?.[0] : undefined;
     expect(button && "web_app" in button ? button.web_app.url : "").toContain("tgfile=file%2Bid%3Dwith%2Fchars_123");
   });
 });
@@ -444,6 +463,13 @@ describe("Telegram bot command and file identifiers", () => {
 
 
 describe("saved studio project library", () => {
+  it("recognizes saved video source filenames", async () => {
+    const { isSavedSourceVideo } = await import("@/lib/studio/saved-projects");
+    expect(isSavedSourceVideo("clip.mp4")).toBe(true);
+    expect(isSavedSourceVideo("clip.MOV")).toBe(true);
+    expect(isSavedSourceVideo("song.mp3")).toBe(false);
+  });
+
   it("creates one random library token per browser storage and reuses it", () => {
     const values = new Map<string, string>();
     const storage: Pick<Storage, "getItem" | "setItem"> = {
@@ -516,6 +542,42 @@ describe("saved studio project library", () => {
     ).toBe(true);
     expect(
       createProjectAssetInputSchema.safeParse({ ...common, asset: "background", kind: "audio" }).success,
+    ).toBe(false);
+    expect(
+      createProjectAssetInputSchema.safeParse({
+        ...common,
+        fileName: "render.mp4",
+        contentType: "video/mp4",
+        asset: "render",
+        kind: "video",
+      }).success,
+    ).toBe(true);
+    expect(
+      createProjectAssetInputSchema.safeParse({
+        ...common,
+        fileName: "render.mp4",
+        contentType: "video/mp4",
+        size: MAX_SAVED_RENDER_VIDEO_BYTES + 1,
+        asset: "render",
+        kind: "video",
+      }).success,
+    ).toBe(false);
+    expect(
+      createProjectAssetInputSchema.safeParse({
+        ...common,
+        fileName: "render.mp4",
+        contentType: "video/webm",
+        asset: "render",
+        kind: "video",
+      }).success,
+    ).toBe(false);
+    expect(
+      createProjectAssetInputSchema.safeParse({
+        ...common,
+        contentType: "video/mp4",
+        asset: "render",
+        kind: "video",
+      }).success,
     ).toBe(false);
     expect(
       createProjectAssetInputSchema.safeParse({ ...common, ownerToken: "not-a-token", asset: "audio", kind: "audio" }).success,

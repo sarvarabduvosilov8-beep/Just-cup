@@ -1,8 +1,13 @@
 import { createFileRoute } from "@tanstack/react-router";
-import { botUpdateSchema, replyForUpdate } from "@/lib/studio/bot-replies";
+import { botActionForText, botUpdateSchema, replyForUpdate } from "@/lib/studio/bot-replies";
+import {
+  isTelegramAdmin,
+  readAdminOverviewForTelegram,
+  setupTelegramBotForTelegram,
+} from "@/lib/studio.server";
 
 // Telegram calls this for every message sent to the bot. The answer is returned in the response body
-// ("webhook reply"), so no outbound call to Telegram is needed.
+// ("webhook reply"), so no outbound call to Telegram is needed for ordinary replies.
 export const Route = createFileRoute("/api/public/telegram/webhook")({
   server: {
     handlers: {
@@ -33,8 +38,55 @@ export const Route = createFileRoute("/api/public/telegram/webhook")({
           return new Response("PUBLIC_APP_URL noto‘g‘ri sozlangan", { status: 500 });
         }
         if (appUrl.protocol !== "https:") return new Response("HTTPS required", { status: 500 });
-        const reply = update.success ? replyForUpdate(update.data, appUrl.toString()) : null;
-        return Response.json(reply ?? { ok: true });
+        if (!update.success) return Response.json({ ok: true });
+
+        const message = update.data.message;
+        if (!message || message.chat.type !== "private") return Response.json({ ok: true });
+        const userId = message.from?.id;
+        const action = botActionForText(message.text);
+        if (action === "/stats" || action === "/setup") {
+          const authorized = userId !== undefined && isTelegramAdmin(userId);
+          const baseReply = replyForUpdate(update.data, appUrl.toString(), authorized);
+          if (!baseReply) return Response.json({ ok: true });
+          if (!authorized || userId === undefined) {
+            return Response.json({ ...baseReply, text: "Bu buyruq faqat admin uchun." });
+          }
+
+          if (action === "/stats") {
+            try {
+              const overview = await readAdminOverviewForTelegram(userId);
+              const days = overview.days.map((day) => `${day.day}: ${day.videos} ta video · ${day.visitors} foydalanuvchi`);
+              return Response.json({
+                ...baseReply,
+                text: [
+                  "📊 So‘nggi 7 kun",
+                  `Jami videolar: ${overview.totalVideos}`,
+                  `Faol foydalanuvchilar: ${overview.activeVisitors}`,
+                  "",
+                  ...days,
+                ].join("\n"),
+              });
+            } catch (error) {
+              console.error("[telegram] admin stats failed", error);
+              return Response.json({ ...baseReply, text: "Statistikani yuklab bo‘lmadi. Qayta urinib ko‘ring." });
+            }
+          }
+
+          try {
+            const result = await setupTelegramBotForTelegram(userId);
+            const text = result.ok
+              ? result.commandsConfigured
+                ? "✅ Bot menyusi va webhook yangilandi."
+                : `⚠️ Webhook yangilandi, lekin buyruqlar menyusi sozlanmadi: ${result.detail ?? "Telegram xatosi"}`
+              : `❌ ${result.error ?? "Botni sozlab bo‘lmadi."}${result.detail ? `\n${result.detail}` : ""}`;
+            return Response.json({ ...baseReply, text });
+          } catch (error) {
+            console.error("[telegram] admin setup failed", error);
+            return Response.json({ ...baseReply, text: "Bot sozlamalarini yangilab bo‘lmadi. Qayta urinib ko‘ring." });
+          }
+        }
+
+        return Response.json(replyForUpdate(update.data, appUrl.toString(), userId !== undefined && isTelegramAdmin(userId)) ?? { ok: true });
       },
     },
   },

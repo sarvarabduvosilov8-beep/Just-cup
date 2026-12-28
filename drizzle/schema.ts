@@ -34,6 +34,9 @@ export const studioProjects = pgTable(
     backgroundPath: text("background_path"),
     backgroundKind: text("background_kind"),
     backgroundFileName: text("background_file_name"),
+    renderPath: text("render_path"),
+    renderFileName: text("render_file_name"),
+    renderSize: integer("render_size"),
     lines: jsonb("lines").notNull(),
     settings: jsonb("settings").notNull(),
     createdAt: timestamp("created_at", { withTimezone: true, mode: "string" })

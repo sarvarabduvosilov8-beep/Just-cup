@@ -11,8 +11,10 @@ import {
   readTemporaryMedia as readBlobTemporaryMedia,
   removeTemporaryMedia as removeBlobTemporaryMedia,
 } from "@/lib/media-storage.server";
+import { getSavedRenderedVideoForTelegram } from "./studio/projects.server";
 import { DAILY_LIMIT, type StudioStatus } from "./studio/limits";
-import { BOT_COMMANDS } from "./studio/bot-replies";
+import { TELEGRAM_MAX_BYTES } from "./studio/telegram";
+import { ADMIN_BOT_COMMANDS, BOT_COMMANDS } from "./studio/bot-replies";
 
 const MAX_FAILED_LOGINS = 10;
 const MAX_AUDIO_BYTES = 24 * 1024 * 1024;
@@ -206,8 +208,7 @@ function lastSevenTashkentDays(): string[] {
 }
 
 /** Aggregated usage only; visitor hashes are never returned to the browser. */
-export async function readAdminOverview(): Promise<AdminOverview> {
-  if (!(await isAdmin())) throw new Error("Admin ruxsati talab qilinadi.");
+async function collectAdminOverview(): Promise<AdminOverview> {
   const days = lastSevenTashkentDays();
   const data = await readDailyUsageSince(days[0] ?? today());
 
@@ -230,6 +231,27 @@ export async function readAdminOverview(): Promise<AdminOverview> {
     activeVisitors: allVisitorKeys.size,
     days: result,
   };
+}
+
+function configuredTelegramAdminId(): number | null {
+  const value = process.env["TELEGRAM_ADMIN_ID"];
+  if (!value || !/^\d+$/.test(value)) return null;
+  const id = Number(value);
+  return Number.isSafeInteger(id) && id > 0 ? id : null;
+}
+
+export function isTelegramAdmin(userId: number): boolean {
+  return configuredTelegramAdminId() === userId;
+}
+
+export async function readAdminOverview(): Promise<AdminOverview> {
+  if (!(await isAdmin())) throw new Error("Admin ruxsati talab qilinadi.");
+  return collectAdminOverview();
+}
+
+export async function readAdminOverviewForTelegram(userId: number): Promise<AdminOverview> {
+  if (!isTelegramAdmin(userId)) throw new Error("Admin ruxsati talab qilinadi.");
+  return collectAdminOverview();
 }
 
 export type LoginResult = { ok: true } | { ok: false; error: string };
@@ -368,7 +390,15 @@ export type TelegramSetupResult = {
 /** Configure the Telegram webhook and command menu from the authenticated admin panel. */
 export async function setupTelegramBot(): Promise<TelegramSetupResult> {
   if (!(await isAdmin())) return { ok: false, error: "Bu amal uchun admin sifatida kiring." };
+  return configureTelegramBotForAdmin();
+}
 
+export async function setupTelegramBotForTelegram(userId: number): Promise<TelegramSetupResult> {
+  if (!isTelegramAdmin(userId)) return { ok: false, error: "Bu amal uchun admin ruxsati kerak." };
+  return configureTelegramBotForAdmin();
+}
+
+async function configureTelegramBotForAdmin(): Promise<TelegramSetupResult> {
   const telegramToken = process.env["TELEGRAM_BOT_TOKEN"];
   if (!telegramToken) {
     return {
@@ -428,11 +458,21 @@ export async function setupTelegramBot(): Promise<TelegramSetupResult> {
   }
 
   const commands = await call("setMyCommands", { commands: BOT_COMMANDS });
+  const adminId = configuredTelegramAdminId();
+  const adminCommands = adminId
+    ? await call("setMyCommands", {
+        scope: { type: "chat", chat_id: adminId },
+        commands: [...BOT_COMMANDS, ...ADMIN_BOT_COMMANDS],
+      })
+    : { ok: false, description: "TELEGRAM_ADMIN_ID sozlanmagan." };
+  const commandsConfigured = commands.ok && adminCommands.ok;
   return {
     ok: true,
     webhookUrl,
-    commandsConfigured: commands.ok,
-    detail: commands.ok ? null : commands.description ?? "Buyruqlar menyusini sozlab bo‘lmadi.",
+    commandsConfigured,
+    detail: commandsConfigured
+      ? null
+      : commands.description ?? adminCommands.description ?? "Buyruqlar menyusini sozlab bo‘lmadi.",
   };
 }
 
@@ -483,8 +523,10 @@ export async function sendVideoToTelegram(input: {
   form.append("chat_id", String(userId));
   form.append("video", input.video, "justcup.mp4");
   form.append("caption", `${input.title} — JustCup`);
-  form.append("width", String(input.width));
-  form.append("height", String(input.height));
+  if (input.width > 0 && input.height > 0) {
+    form.append("width", String(input.width));
+    form.append("height", String(input.height));
+  }
   form.append("supports_streaming", "true");
   const response = await fetch(`${apiBase}/sendVideo`, { method: "POST", headers, body: form });
   const text = await response.text();
@@ -507,4 +549,73 @@ export async function sendVideoToTelegram(input: {
     return { ok: false, error: "Bot videoni yubora olmadi.", detail: `Telegram ${response.status}: ${description}` };
   }
   return { ok: true };
+}
+
+
+
+/** Sends a saved render to the Telegram user whose signed Mini App session is provided. */
+export async function sendSavedProjectVideoToTelegram(input: {
+  ownerToken: string;
+  id: string;
+  initData: string;
+}): Promise<SendResult> {
+  const telegramToken = process.env["TELEGRAM_BOT_TOKEN"];
+  if (!telegramToken) {
+    return { ok: false, error: "Telegram bot hali ulanmagan.", detail: "TELEGRAM_BOT_TOKEN yo‘q" };
+  }
+  const apiBase = `${TELEGRAM_API}/bot${telegramToken}`;
+  const headers = { "User-Agent": "JustCup/1.0", Accept: "application/json" };
+
+  try {
+    const meResponse = await fetch(`${apiBase}/getMe`, { headers });
+    if (!meResponse.ok) {
+      return { ok: false, error: "Telegram botga ulanib bo‘lmadi.", detail: `getMe ${meResponse.status}` };
+    }
+    const me = z.object({ result: z.object({ id: z.number() }) }).safeParse(await meResponse.json());
+    if (!me.success) {
+      return { ok: false, error: "Telegram botga ulanib bo‘lmadi.", detail: "getMe javobi noto‘g‘ri" };
+    }
+    const { verifyInitData } = await import("./studio/telegram-init-data");
+    if ((await verifyInitData(input.initData, me.data.result.id)) === null) {
+      return {
+        ok: false,
+        error: "Telegram hisobingiz tasdiqlanmadi. Mini ilovani botdan qayta oching.",
+        detail: "initData imzosi yaroqsiz yoki eskirgan",
+      };
+    }
+
+    const saved = await getSavedRenderedVideoForTelegram({ ownerToken: input.ownerToken, id: input.id });
+    if (saved.size > TELEGRAM_MAX_BYTES) {
+      return {
+        ok: false,
+        error: "MP4 Telegramga yuborish uchun juda katta.",
+        detail: "Telegram botlari 49 MB gacha video yubora oladi.",
+      };
+    }
+    const storedResponse = await fetch(saved.url, { headers: { "User-Agent": "JustCup/1.0" } });
+    if (!storedResponse.ok) {
+      return { ok: false, error: "Saqlangan MP4 ni yuklab bo‘lmadi.", detail: `Blob HTTP ${storedResponse.status}` };
+    }
+    const storedVideo = await storedResponse.blob();
+    if (storedVideo.size < 1 || storedVideo.size > TELEGRAM_MAX_BYTES) {
+      return {
+        ok: false,
+        error: "Saqlangan MP4 hajmi Telegram limitidan tashqarida.",
+        detail: "Telegram botlari 49 MB gacha video yubora oladi.",
+      };
+    }
+    if (storedVideo.type && storedVideo.type !== "video/mp4") {
+      return { ok: false, error: "Saqlangan fayl MP4 formatida emas.", detail: storedVideo.type };
+    }
+
+    const video = new File([storedVideo], saved.fileName, { type: "video/mp4" });
+    return await sendVideoToTelegram({ video, initData: input.initData, title: saved.title, width: 0, height: 0 });
+  } catch (error) {
+    console.error("[telegram] saved render send failed", error);
+    return {
+      ok: false,
+      error: "Saqlangan MP4 ni Telegramga yuborib bo‘lmadi.",
+      detail: error instanceof Error ? error.message : null,
+    };
+  }
 }

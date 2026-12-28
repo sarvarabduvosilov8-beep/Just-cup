@@ -2,14 +2,20 @@ import { createProjectAssetDownloadUrl, removeProjectAsset } from "@/lib/media-s
 import {
   deleteStudioProjectRecord,
   getStudioProjectRecord,
+  getStudioProjectRenderRecord,
+  getStudioProjectVideoRecord,
   listStudioProjectRecords,
   saveStudioProjectRecord,
+  saveStudioProjectRenderRecord,
 } from "@/lib/database.server";
 import {
   cleanupSavedProjectAssetsInputSchema,
   createProjectAssetInputSchema,
+  saveRenderedProjectInputSchema,
   saveStudioProjectSchema,
   savedCodeLineSchema,
+  isSavedSourceVideo,
+  MAX_SAVED_RENDER_VIDEO_BYTES,
   savedProjectIdInputSchema,
   savedProjectSettingsSchema,
   type SavedProjectSummary,
@@ -28,7 +34,7 @@ function isProjectAssetPath(
   path: string,
   ownerKey: string,
   id: string,
-  asset: "audio" | "background",
+  asset: "audio" | "background" | "render",
 ): boolean {
   const prefix = `projects/${ownerKey}/${id}/${asset}-`;
   const suffix = path.startsWith(prefix) ? path.slice(prefix.length) : "";
@@ -52,6 +58,8 @@ function summaryOf(project: {
   title: string;
   source_file_name: string;
   background_file_name: string | null;
+  render_file_name: string | null;
+  render_size: number | null;
   updated_at: string;
 }): SavedProjectSummary {
   return {
@@ -59,6 +67,8 @@ function summaryOf(project: {
     title: project.title,
     sourceFileName: project.source_file_name,
     backgroundFileName: project.background_file_name,
+    renderFileName: project.render_file_name,
+    renderSize: project.render_size,
     updatedAt: project.updated_at,
   };
 }
@@ -66,25 +76,32 @@ function summaryOf(project: {
 function validateSavedProjectAssetInput(input: unknown) {
   const data = createProjectAssetInputSchema.parse(input);
   const isSource = data.asset === "audio";
+  const isRender = data.asset === "render";
   const validType = isSource
     ? data.contentType.startsWith("audio/") || data.contentType.startsWith("video/")
-    : data.kind === "image"
-      ? data.contentType.startsWith("image/")
-      : data.contentType.startsWith("video/");
+    : isRender
+      ? data.kind === "video" && data.contentType === "video/mp4"
+      : data.kind === "image"
+        ? data.contentType.startsWith("image/")
+        : data.contentType.startsWith("video/");
   if (!validType) throw new Error("Saqlanayotgan fayl turi noto‘g‘ri.");
 
   const sizeLimit = isSource
     ? MAX_SAVED_SOURCE_BYTES
-    : data.kind === "image"
-      ? MAX_SAVED_BACKGROUND_IMAGE_BYTES
-      : MAX_SAVED_BACKGROUND_VIDEO_BYTES;
+    : isRender
+      ? MAX_SAVED_RENDER_VIDEO_BYTES
+      : data.kind === "image"
+        ? MAX_SAVED_BACKGROUND_IMAGE_BYTES
+        : MAX_SAVED_BACKGROUND_VIDEO_BYTES;
   if (data.size > sizeLimit) {
     throw new Error(
       isSource
         ? "Asl audio yoki video fayl 300 MB dan kichik bo‘lishi kerak."
-        : data.kind === "image"
-          ? "Fon rasmi 20 MB dan oshmasin."
-          : "Fon videosi 49 MB dan kichik bo‘lishi kerak.",
+        : isRender
+          ? "Yaratilgan MP4 300 MB dan kichik bo‘lishi kerak."
+          : data.kind === "image"
+            ? "Fon rasmi 20 MB dan oshmasin."
+            : "Fon videosi 49 MB dan kichik bo‘lishi kerak.",
     );
   }
   return data;
@@ -129,13 +146,18 @@ export async function loadSavedProject(input: unknown) {
     throw new Error("Loyiha fon manzili noto‘g‘ri.");
   }
 
-  const audioUrl = await createProjectAssetDownloadUrl(project.audio_path);
-  const background = project.background_path && project.background_kind && project.background_file_name
+  const [audioUrl, backgroundUrl] = await Promise.all([
+    createProjectAssetDownloadUrl(project.audio_path),
+    project.background_path
+      ? createProjectAssetDownloadUrl(project.background_path)
+      : Promise.resolve(null),
+  ]);
+  const background = project.background_path && project.background_kind && project.background_file_name && backgroundUrl
     ? {
         kind: project.background_kind,
         path: project.background_path,
         fileName: project.background_file_name,
-        url: await createProjectAssetDownloadUrl(project.background_path),
+        url: backgroundUrl,
       }
     : null;
 
@@ -146,6 +168,78 @@ export async function loadSavedProject(input: unknown) {
     lines,
     settings,
     background,
+  };
+}
+
+export async function getSavedProjectVideoPreview(input: unknown): Promise<{
+  title: string;
+  fileName: string;
+  url: string;
+}> {
+  const { ownerToken, id } = savedProjectIdInputSchema.parse(input);
+  const ownerKey = await ownerKeyFor(ownerToken);
+  const project = await getStudioProjectVideoRecord(ownerKey, id);
+  if (!project) throw new Error("Loyiha kutubxonada topilmadi.");
+  if (!isSavedSourceVideo(project.source_file_name)) {
+    throw new Error("Bu loyihaning manba fayli video emas.");
+  }
+  if (!isProjectAssetPath(project.audio_path, ownerKey, id, "audio")) {
+    throw new Error("Loyiha video manzili noto‘g‘ri.");
+  }
+
+  return {
+    title: project.title,
+    fileName: project.source_file_name,
+    url: await createProjectAssetDownloadUrl(project.audio_path),
+  };
+}
+
+export async function saveRenderedProject(input: unknown): Promise<{ ok: true }> {
+  const data = saveRenderedProjectInputSchema.parse(input);
+  if (data.size > MAX_SAVED_RENDER_VIDEO_BYTES) {
+    throw new Error("Yaratilgan MP4 300 MB dan kichik bo‘lishi kerak.");
+  }
+  if (!/\.mp4$/i.test(data.fileName)) {
+    throw new Error("Saqlanayotgan loyiha videosi MP4 bo‘lishi kerak.");
+  }
+
+  const ownerKey = await ownerKeyFor(data.ownerToken);
+  if (!isProjectAssetPath(data.path, ownerKey, data.id, "render")) {
+    throw new Error("MP4 ushbu loyihaga tegishli emas.");
+  }
+  const { previousPath } = await saveStudioProjectRenderRecord(
+    ownerKey,
+    data.id,
+    data.path,
+    data.fileName,
+    data.size,
+  );
+  if (previousPath && previousPath !== data.path) await cleanupProjectAssets([previousPath]);
+  return { ok: true };
+}
+
+export async function getSavedRenderedVideoForTelegram(input: unknown): Promise<{
+  title: string;
+  fileName: string;
+  size: number;
+  url: string;
+}> {
+  const { ownerToken, id } = savedProjectIdInputSchema.parse(input);
+  const ownerKey = await ownerKeyFor(ownerToken);
+  const project = await getStudioProjectRenderRecord(ownerKey, id);
+  if (!project) throw new Error("Loyiha kutubxonada topilmadi.");
+  if (!project.render_path || !project.render_file_name || !project.render_size) {
+    throw new Error("Bu loyihada yuborishga tayyor MP4 saqlanmagan.");
+  }
+  if (!isProjectAssetPath(project.render_path, ownerKey, id, "render")) {
+    throw new Error("Saqlangan MP4 manzili noto‘g‘ri.");
+  }
+
+  return {
+    title: project.title,
+    fileName: project.render_file_name,
+    size: project.render_size,
+    url: await createProjectAssetDownloadUrl(project.render_path),
   };
 }
 
@@ -192,7 +286,7 @@ export async function deleteSavedProject(input: unknown): Promise<{ ok: boolean 
   const ownerKey = await ownerKeyFor(ownerToken);
   const deleted = await deleteStudioProjectRecord(ownerKey, id);
   if (!deleted) return { ok: false };
-  await cleanupProjectAssets([deleted.audio_path, deleted.background_path]);
+  await cleanupProjectAssets([deleted.audio_path, deleted.background_path, deleted.render_path]);
   return { ok: true };
 }
 
@@ -200,7 +294,10 @@ export async function cleanupUncommittedProjectAssets(input: unknown): Promise<{
   const { ownerToken, id, paths } = cleanupSavedProjectAssetsInputSchema.parse(input);
   const ownerKey = await ownerKeyFor(ownerToken);
   const safePaths = paths.filter(
-    (path) => isProjectAssetPath(path, ownerKey, id, "audio") || isProjectAssetPath(path, ownerKey, id, "background"),
+    (path) =>
+      isProjectAssetPath(path, ownerKey, id, "audio") ||
+      isProjectAssetPath(path, ownerKey, id, "background") ||
+      isProjectAssetPath(path, ownerKey, id, "render"),
   );
   await cleanupProjectAssets(safePaths);
   return { ok: true };

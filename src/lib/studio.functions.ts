@@ -1,17 +1,20 @@
 import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
-import { createMediaUploadTicket, deleteTemporaryMedia, loginAdmin, logoutAdmin, readAdminOverview, readStatus, sendUploadedVideoToTelegram, setupTelegramBot, transcribeUploadedAudio } from "./studio.server";
+import { createMediaUploadTicket, deleteTemporaryMedia, loginAdmin, logoutAdmin, readAdminOverview, readStatus, sendSavedProjectVideoToTelegram, sendUploadedVideoToTelegram, setupTelegramBot, transcribeUploadedAudio } from "./studio.server";
 import {
   cleanupUncommittedProjectAssets,
   createSavedProjectAssetPath,
   deleteSavedProject,
+  getSavedProjectVideoPreview,
   listSavedProjects,
   loadSavedProject,
   saveProject,
+  saveRenderedProject,
 } from "./studio/projects.server";
 import {
   cleanupSavedProjectAssetsInputSchema,
   createProjectAssetInputSchema,
+  saveRenderedProjectInputSchema,
   saveStudioProjectSchema,
   savedProjectIdInputSchema,
 } from "./studio/saved-projects";
@@ -93,6 +96,21 @@ export const sendToTelegram = createServerFn({ method: "POST" })
     }
   });
 
+export const sendSavedStudioProjectVideo = createServerFn({ method: "POST" })
+  .inputValidator((data: unknown) => z.object({
+    ownerToken: z.string().regex(/^[0-9a-f]{64}$/),
+    id: z.string().uuid(),
+    initData: z.string().min(1).max(8000),
+  }).parse(data))
+  .handler(async ({ data }) => {
+    try {
+      return await sendSavedProjectVideoToTelegram(data);
+    } catch (error) {
+      console.error("[studio] saved Telegram video send failed", error);
+      return { ok: false as const, error: "Saqlangan MP4 ni botga yuborib bo‘lmadi.", detail: null };
+    }
+  });
+
 export const configureTelegramBot = createServerFn({ method: "POST" }).handler(async () => {
   try {
     return await setupTelegramBot();
@@ -130,6 +148,14 @@ export const getSavedStudioProjects = createServerFn({ method: "POST" })
 export const loadSavedStudioProject = createServerFn({ method: "POST" })
   .inputValidator((data: unknown) => savedProjectIdInputSchema.parse(data))
   .handler(async ({ data }) => loadSavedProject(data));
+
+export const getSavedStudioProjectVideoPreview = createServerFn({ method: "POST" })
+  .inputValidator((data: unknown) => savedProjectIdInputSchema.parse(data))
+  .handler(async ({ data }) => getSavedProjectVideoPreview(data));
+
+export const saveRenderedStudioProject = createServerFn({ method: "POST" })
+  .inputValidator((data: unknown) => saveRenderedProjectInputSchema.parse(data))
+  .handler(async ({ data }) => saveRenderedProject(data));
 
 export const saveStudioProject = createServerFn({ method: "POST" })
   .inputValidator((data: unknown) => saveStudioProjectSchema.parse(data))
