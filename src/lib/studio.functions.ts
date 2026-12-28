@@ -48,10 +48,15 @@ export const deleteTempMedia = createServerFn({ method: "POST" })
   });
 
 export const transcribeAudio = createServerFn({ method: "POST" })
-  .inputValidator((data: unknown) => z.object({ path: z.string().min(1).max(240) }).parse(data))
+  .inputValidator((data: unknown) =>
+    z.object({
+      path: z.string().min(1).max(240),
+      language: z.enum(["auto", "uz"]).optional(),
+    }).parse(data),
+  )
   .handler(async ({ data }) => {
     try {
-      return await transcribeUploadedAudio(data.path);
+      return await transcribeUploadedAudio(data.path, data.language ?? "auto");
     } catch (error) {
       console.error("[studio] transcribe failed", error);
       return {

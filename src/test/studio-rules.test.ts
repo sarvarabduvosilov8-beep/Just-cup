@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { buildCodeLines, shiftCodeLineStart } from "@/lib/studio/code-lines";
+import { buildCodeLines, replaceCodeLineText, shiftCodeLineStart } from "@/lib/studio/code-lines";
 import {
   getStudioLibraryToken,
   STUDIO_LIBRARY_TOKEN_KEY,
@@ -16,7 +16,8 @@ import {
 } from "@/lib/studio/audio-fades";
 import { DAILY_LIMIT, canCreateVideo } from "@/lib/studio/limits";
 import { DEFAULT_EXPORT_LAYOUT, EXPORT_LAYOUTS, getLayoutDimensions } from "@/lib/studio/layouts";
-import { QUALITY_PRESETS } from "@/lib/studio/quality";
+import { getQuality, QUALITY_PRESETS } from "@/lib/studio/quality";
+import { getRenderVideoBitrate, RENDER_AUDIO_BITRATE } from "@/lib/studio/render-limits";
 import {
   areLyricStylesEqual,
   DEFAULT_LYRIC_STYLE,
@@ -97,6 +98,18 @@ describe("export quality", () => {
       ["1080p", 1080, 1920],
       ["2k", 1440, 2560],
     ]);
+    expect(getQuality("2k").bitrate).toBe(12_000_000);
+  });
+
+  it("raises 2K bitrate for short videos and fits longer exports below the library limit", () => {
+    const shortVideoBitrate = getRenderVideoBitrate(getQuality("2k"), 180);
+    const longVideoBitrate = getRenderVideoBitrate(getQuality("2k"), 620);
+
+    expect(shortVideoBitrate).toBe(12_000_000);
+    expect(longVideoBitrate).toBeLessThan(shortVideoBitrate);
+    expect(((longVideoBitrate + RENDER_AUDIO_BITRATE) * 620) / 8).toBeLessThanOrEqual(
+      MAX_SAVED_RENDER_VIDEO_BYTES * 0.9,
+    );
   });
 });
 
@@ -257,6 +270,25 @@ describe("saved video card presets", () => {
 });
 
 describe("lyrics as code", () => {
+  it("keeps Uzbek apostrophes and lets users correct a line without shifting its timing", () => {
+    const [line] = buildCodeLines([
+      { text: "oʻzbekiston", start: 1.2, end: 1.5 },
+      { text: "g‘ururi", start: 1.6, end: 1.9 },
+    ]);
+    expect(line).toBeDefined();
+    if (!line) return;
+
+    const originalStart = line.start;
+    const originalEnd = line.end;
+    const edited = replaceCodeLineText(line, "Oʻzbekiston tili", 0);
+    const text = edited.pieces.map((piece) => piece.chars.join("")).join("");
+
+    expect(text).toContain("oʻzbekiston");
+    expect(text).toContain("tili");
+    expect(edited.start).toBe(originalStart);
+    expect(edited.end).toBe(originalEnd);
+  });
+
   it("writes a lyric line as a method chain", () => {
     const text = (words: string[]) => {
       const timed = words.map((w, i) => ({ text: w, start: 10 + i * 0.3, end: 10.25 + i * 0.3 }));

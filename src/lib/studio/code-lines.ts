@@ -19,7 +19,7 @@ const MAX_CHARS = 30;
 const GAP_SECONDS = 0.7;
 
 function clean(text: string): string {
-  return text.normalize("NFC").replace(/[^\p{L}\p{N}]/gu, "").toLowerCase();
+  return text.normalize("NFC").replace(/[^\p{L}\p{N}'’‘ʻʼ]/gu, "").toLowerCase();
 }
 
 function capitalize(text: string): string {
@@ -99,6 +99,31 @@ export function toCodeLine(words: Word[], index: number): CodeLine {
     end: last?.end ?? 0,
     length: pieces.reduce((n, p) => n + p.chars.length, 0),
   };
+}
+
+export function replaceCodeLineText(line: CodeLine, text: string, index: number): CodeLine {
+  const tokens = text
+    .trim()
+    .split(/\s+/)
+    .map(clean)
+    .filter(Boolean);
+  if (tokens.length === 0) return { ...line, pieces: [], length: 0 };
+
+  const timedWordPieces = line.pieces.filter(
+    (piece) => piece.role !== "punct" && /[\p{L}\p{N}]/u.test(piece.chars.join("")),
+  );
+  const duration = Math.max(0, line.end - line.start);
+  const words = tokens.map((word, wordIndex) => {
+    const previous =
+      timedWordPieces.length === tokens.length ? timedWordPieces[wordIndex] : undefined;
+    const start = previous?.at ?? line.start + (duration * wordIndex) / tokens.length;
+    const end = previous
+      ? Math.min(line.end, Math.max(previous.at + previous.dur, previous.at + 0.08))
+      : line.start + (duration * (wordIndex + 1)) / tokens.length;
+    return { text: word, start, end };
+  });
+  const replacement = toCodeLine(words, index);
+  return { ...replacement, start: line.start, end: line.end };
 }
 
 export function buildCodeLines(words: Word[]): CodeLine[] {

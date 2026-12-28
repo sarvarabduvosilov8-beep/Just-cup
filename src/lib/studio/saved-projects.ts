@@ -5,12 +5,14 @@ import type { LyricStyle } from "./lyric-style";
 import type { QualityId } from "./quality";
 import type { ThemeId } from "./themes";
 import type { VideoCards, VideoCardTransition } from "./video-cards";
+import { MAX_SAVED_RENDER_VIDEO_BYTES } from "./render-limits";
+
+export { MAX_SAVED_RENDER_VIDEO_BYTES } from "./render-limits";
 
 export const STUDIO_LIBRARY_TOKEN_KEY = "justcup.project-library-key.v1";
 
 const ownerTokenSchema = z.string().regex(/^[0-9a-f]{64}$/);
 const projectIdSchema = z.string().uuid();
-export const MAX_SAVED_RENDER_VIDEO_BYTES = 300 * 1024 * 1024;
 const roleSchema = z.enum(["comment", "first", "plain", "arg", "pronoun", "punct"]);
 
 export const savedCodeLineSchema = z.object({

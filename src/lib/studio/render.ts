@@ -31,6 +31,7 @@ import {
   type VideoCardTransition,
 } from "./video-cards";
 import { DEFAULT_THEME, getTheme, type ThemeId } from "./themes";
+import { RENDER_AUDIO_BITRATE } from "./render-limits";
 
 export type RenderOptions = {
   audio: AudioBuffer;
@@ -816,7 +817,7 @@ export async function renderVideo(options: RenderOptions): Promise<Blob> {
 
   const output = new Output({ format, target: new BufferTarget() });
   const videoSource = new CanvasSource(canvas, { codec: videoCodec, bitrate, keyFrameInterval: 2 });
-  const audioSource = new AudioBufferSource({ codec: audioCodec, bitrate: 128_000 });
+  const audioSource = new AudioBufferSource({ codec: audioCodec, bitrate: RENDER_AUDIO_BITRATE });
   output.addVideoTrack(videoSource, { frameRate: FPS });
   output.addAudioTrack(audioSource);
 

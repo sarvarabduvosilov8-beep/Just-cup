@@ -38,6 +38,7 @@ import {
 } from "@/lib/studio.functions";
 import {
   buildCodeLines,
+  replaceCodeLineText,
   shiftCodeLineStart,
   visibleChars,
   type CodeLine,
@@ -55,6 +56,11 @@ import {
   type ExportLayoutId,
 } from "@/lib/studio/layouts";
 import { DEFAULT_QUALITY, QUALITY_PRESETS, getQuality, type QualityId } from "@/lib/studio/quality";
+import {
+  getRenderVideoBitrate,
+  MAX_SAVED_RENDER_VIDEO_BYTES,
+} from "@/lib/studio/render-limits";
+import type { TranscriptionLanguage } from "@/lib/studio/transcription";
 import { studioStatusQuery } from "@/lib/studio/status-query";
 import { TELEGRAM_MAX_BYTES, telegramInitData } from "@/lib/studio/telegram";
 import {
@@ -138,6 +144,7 @@ type Result = {
   audioFadeInDuration: number;
   audioFadeOutDuration: number;
   lineStarts: number[];
+  lineTexts: string[];
   sizeMb: string;
   sourceFile: File;
   sourceFileName: string;
@@ -298,8 +305,9 @@ export function Studio({ status }: { status: StudioStatus }) {
   const sendSavedProjectVideoFn = useServerFn(sendSavedStudioProjectVideo);
   const deleteTempMediaFn = useServerFn(deleteTempMedia);
   const transcribeFn = useServerFn(transcribeAudio);
+  const [transcriptionLanguage, setTranscriptionLanguage] = useState<TranscriptionLanguage>("auto");
   const transcribe = useMutation({
-    mutationFn: (path: string) => transcribeFn({ data: { path } }),
+    mutationFn: (data: { path: string; language: TranscriptionLanguage }) => transcribeFn({ data }),
   });
   const [quality, setQuality] = useState<QualityId>(DEFAULT_QUALITY);
   const [layout, setLayout] = useState<ExportLayoutId>(DEFAULT_EXPORT_LAYOUT);
@@ -320,6 +328,7 @@ export function Studio({ status }: { status: StudioStatus }) {
   const [phase, setPhase] = useState<Phase>({ kind: "idle" });
   const [fileName, setFileName] = useState<string | null>(null);
   const [lines, setLines] = useState<CodeLine[]>([]);
+  const [lineTextDrafts, setLineTextDrafts] = useState<Record<number, string>>({});
   const [previewTime, setPreviewTime] = useState(0);
   const [result, setResult] = useState<Result | null>(null);
   const [stage, setStage] = useState<FlowStage>("upload");
@@ -485,7 +494,7 @@ export function Studio({ status }: { status: StudioStatus }) {
     blob: Blob,
     fileName: string,
   ): Promise<void> {
-    if (blob.size > 300 * 1024 * 1024) {
+    if (blob.size > MAX_SAVED_RENDER_VIDEO_BYTES) {
       throw new Error("Yaratilgan MP4 300 MB dan kichik bo‘lishi kerak.");
     }
     const file = new File([blob], safeDownloadName(fileName), { type: "video/mp4" });
@@ -525,17 +534,14 @@ export function Studio({ status }: { status: StudioStatus }) {
     }
   }
 
-  async function saveProjectToLibrary(): Promise<void> {
-    const current = project.current;
-    const ownerToken = libraryToken;
-    if (!current || !ownerToken || librarySaving) return;
-
+  async function saveProjectSnapshotToLibrary(
+    ownerToken: string,
+    current: Project,
+    requestedTitle: string,
+  ): Promise<{ id: string; title: string }> {
     const id = current.savedId ?? crypto.randomUUID();
-    const title = libraryName.trim() || current.title;
+    const title = requestedTitle.trim() || current.title;
     const createdPaths: string[] = [];
-    setLibrarySaving(true);
-    setLibraryError(null);
-    setLibraryNotice(null);
 
     try {
       const sourceKind = fileContentType(current.sourceFile).startsWith("video/") ? "video" : "audio";
@@ -597,13 +603,36 @@ export function Studio({ status }: { status: StudioStatus }) {
         );
       }
       setLibraryName(title);
+      return { id, title };
+    } catch (error) {
+      if (createdPaths.length > 0) {
+        await cleanupSavedStudioProjectAssets({
+          data: { ownerToken, id, paths: createdPaths },
+        }).catch(() => undefined);
+      }
+      throw error;
+    }
+  }
+
+  async function saveProjectToLibrary(): Promise<void> {
+    const current = project.current;
+    const ownerToken = libraryToken;
+    if (!current || !ownerToken || librarySaving) return;
+
+    const title = libraryName.trim() || current.title;
+    setLibrarySaving(true);
+    setLibraryError(null);
+    setLibraryNotice(null);
+
+    try {
+      const saved = await saveProjectSnapshotToLibrary(ownerToken, current, title);
       setRenderLibraryMessage(null);
       if (result && !resultNeedsRender) {
         setSavingRenderedVideo(true);
         try {
-          await saveRenderedProjectToLibrary(ownerToken, id, result.blob, result.fileName);
+          await saveRenderedProjectToLibrary(ownerToken, saved.id, result.blob, result.fileName);
           setRenderLibraryMessage("MP4 loyiha bilan saqlandi.");
-          setLibraryNotice(`“${title}” va tayyor MP4 kutubxonaga saqlandi.`);
+          setLibraryNotice(`“${saved.title}” va tayyor MP4 kutubxonaga saqlandi.`);
         } catch (error) {
           const message = error instanceof Error ? error.message : "Yaratilgan MP4 saqlanmadi.";
           setRenderLibraryMessage(message);
@@ -615,17 +644,12 @@ export function Studio({ status }: { status: StudioStatus }) {
       } else {
         setLibraryNotice(
           result
-            ? `“${title}” saqlandi. MP4 ni yangilash uchun videoni qayta yarating.`
-            : `“${title}” saqlandi. MP4 yaratgach, uni shu yerda saqlashingiz mumkin.`,
+            ? `“${saved.title}” saqlandi. MP4 ni yangilash uchun videoni qayta yarating.`
+            : `“${saved.title}” saqlandi. MP4 yaratgach, uni shu yerda saqlashingiz mumkin.`,
         );
       }
       await refreshSavedProjects(ownerToken);
     } catch (error) {
-      if (createdPaths.length > 0) {
-        await cleanupSavedStudioProjectAssets({
-          data: { ownerToken, id, paths: createdPaths },
-        }).catch(() => undefined);
-      }
       setLibraryError(error instanceof Error ? error.message : "Loyihani saqlab bo‘lmadi.");
     } finally {
       setLibrarySaving(false);
@@ -685,6 +709,7 @@ export function Studio({ status }: { status: StudioStatus }) {
       setFileName(saved.sourceFileName);
       setLibraryName(saved.title);
       setLines(loadedLines);
+      setLineTextDrafts({});
       setQuality(saved.settings.quality);
       setLayout(saved.settings.layout);
       setTheme(saved.settings.theme);
@@ -870,7 +895,12 @@ export function Studio({ status }: { status: StudioStatus }) {
       result.lineStarts.some(
         (start, index) =>
           Math.abs(start - (currentProject?.lines[index]?.start ?? start)) > 0.001,
-      ));
+      ) ||
+      result.lineTexts.length !== (currentProject?.lines.length ?? 0) ||
+      result.lineTexts.some((text, index) => {
+        const currentLine = currentProject?.lines[index];
+        return text !== (currentLine ? lineText(currentLine) : "");
+      }));
   const previewPosition =
     duration > 0 ? Math.min(100, Math.max(0, (previewTime / duration) * 100)) : 0;
   const selectedLayout =
@@ -1205,7 +1235,7 @@ export function Studio({ status }: { status: StudioStatus }) {
             </p>
           </div>
           <p className="mt-3 text-xs text-muted-foreground">
-            Avtomatik aniqlangan vaqtlar boshlang‘ich holatda. Har bir satrni audio bilan tekshirib suring.
+            Whisper matnini shu yerda tuzating va satr boshlanishini audio bilan tekshirib suring.
           </p>
           <div className="mt-3 max-h-80 space-y-2 overflow-y-auto pr-1">
             {lines.map((line, index) => {
@@ -1223,7 +1253,28 @@ export function Studio({ status }: { status: StudioStatus }) {
                   <div className="grid grid-cols-[minmax(0,1fr)_5.5rem_2.25rem] items-center gap-2">
                     <div className="min-w-0">
                       <p className="text-[10px] text-muted-foreground">Satr {index + 1}</p>
-                      <p className="truncate font-mono text-xs" title={lineText(line)}>{lineText(line)}</p>
+                      <input
+                        type="text"
+                        maxLength={180}
+                        value={lineTextDrafts[index] ?? lineText(line)}
+                        disabled={busy}
+                        aria-label={`Satr ${index + 1} matni`}
+                        onChange={(event) => {
+                          const value = event.currentTarget.value;
+                          setLineTextDrafts((drafts) => ({ ...drafts, [index]: value }));
+                        }}
+                        onBlur={() => {
+                          const draft = lineTextDrafts[index];
+                          if (draft === undefined) return;
+                          updateLineText(index, draft);
+                          setLineTextDrafts((drafts) => {
+                            const nextDrafts = { ...drafts };
+                            delete nextDrafts[index];
+                            return nextDrafts;
+                          });
+                        }}
+                        className="mt-1 w-full min-w-0 rounded-md border border-border bg-background px-2 py-1 font-mono text-xs text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                      />
                     </div>
                     <label className="min-w-0">
                       <span className="block text-[9px] text-muted-foreground">Boshlanish (s)</span>
@@ -1513,6 +1564,11 @@ export function Studio({ status }: { status: StudioStatus }) {
     try {
       const preset = getQuality(target);
       const dimensions = getLayoutDimensions(preset, targetLayout);
+      const renderDuration =
+        current.audio.duration +
+        (targetVideoCards.opening.enabled ? targetVideoCards.opening.duration : 0) +
+        (targetVideoCards.closing.enabled ? targetVideoCards.closing.duration : 0);
+      const bitrate = getRenderVideoBitrate(preset, renderDuration);
       const { renderVideo } = await import("@/lib/studio/render");
       const blob = await renderVideo({
         audio: current.audio,
@@ -1520,7 +1576,7 @@ export function Studio({ status }: { status: StudioStatus }) {
         title: current.title,
         width: dimensions.width,
         height: dimensions.height,
-        bitrate: preset.bitrate,
+        bitrate,
         theme: targetTheme,
         lyricStyle: targetLyricStyle,
         videoCards: targetVideoCards,
@@ -1556,34 +1612,54 @@ export function Studio({ status }: { status: StudioStatus }) {
         url,
         ...next,
         lineStarts: current.lines.map((line) => line.start),
+        lineTexts: current.lines.map(lineText),
         fileName: outputFileName,
         sizeMb: (blob.size / 1048576).toFixed(1),
         sourceFile: current.sourceFile,
         sourceFileName: safeDownloadName(current.sourceFile.name),
         backgroundKey: selectedBackground?.key ?? null,
       });
-      const ownerToken = libraryToken;
-      const savedProjectId = current.savedId;
-      if (ownerToken && savedProjectId) {
+      let ownerToken = libraryToken;
+      if (!ownerToken) {
+        try {
+          ownerToken = getStudioLibraryToken(window.localStorage);
+          setLibraryToken(ownerToken);
+        } catch {
+          ownerToken = null;
+        }
+      }
+      if (ownerToken) {
         setSavingRenderedVideo(true);
         setRenderLibraryMessage("MP4 kutubxonaga saqlanmoqda…");
-        void saveRenderedProjectToLibrary(ownerToken, savedProjectId, blob, outputFileName)
-          .then(async () => {
-            setRenderLibraryMessage("MP4 loyiha bilan kutubxonaga saqlandi.");
-            setLibraryNotice(`“${current.title}” MP4 si kutubxonaga saqlandi.`);
+        let snapshotSaved = false;
+        try {
+          const saved = await saveProjectSnapshotToLibrary(
+            ownerToken,
+            current,
+            libraryName.trim() || current.title,
+          );
+          snapshotSaved = true;
+          await saveRenderedProjectToLibrary(ownerToken, saved.id, blob, outputFileName);
+          setRenderLibraryMessage("MP4 loyiha bilan kutubxonaga saqlandi.");
+          setLibraryError(null);
+          setLibraryNotice(`“${saved.title}” va tayyor MP4 kutubxonaga saqlandi.`);
+          await refreshSavedProjects(ownerToken);
+        } catch (error) {
+          const message =
+            error instanceof Error ? error.message : "Yaratilgan MP4 kutubxonaga saqlanmadi.";
+          setRenderLibraryMessage(`MP4 kutubxonaga saqlanmadi: ${message}`);
+          setLibraryError(message);
+          if (snapshotSaved) {
+            setLibraryNotice("Loyiha saqlandi, lekin tayyor MP4 ni kutubxonaga saqlab bo‘lmadi.");
             await refreshSavedProjects(ownerToken);
-          })
-          .catch((error: unknown) => {
-            const message = error instanceof Error ? error.message : "Yaratilgan MP4 kutubxonaga saqlanmadi.";
-            setRenderLibraryMessage(`MP4 kutubxonaga saqlanmadi: ${message}`);
-          })
-          .finally(() => setSavingRenderedVideo(false));
+          } else {
+            setLibraryNotice(null);
+          }
+        } finally {
+          setSavingRenderedVideo(false);
+        }
       } else {
-        setRenderLibraryMessage(
-          savedProjectId
-            ? "MP4 kutubxonaga saqlanmadi. Kutubxona tokenini tekshiring."
-            : "MP4 ni kutubxona va botdan yuborish uchun loyihani saqlang.",
-        );
+        setRenderLibraryMessage("MP4 avtomatik saqlanmadi: loyiha kutubxonasiga brauzer xotirasidan kira olmadim.");
       }
       setPhase({ kind: "done" });
     } catch (error) {
@@ -1684,6 +1760,18 @@ export function Studio({ status }: { status: StudioStatus }) {
     setLines(nextLines);
   }
 
+  function updateLineText(index: number, text: string) {
+    const current = project.current;
+    const line = current?.lines[index];
+    if (!current || !line || lineText(line) === text) return;
+
+    const nextLines = current.lines.map((item, lineIndex) =>
+      lineIndex === index ? replaceCodeLineText(item, text, lineIndex) : item,
+    );
+    current.lines = nextLines;
+    setLines(nextLines);
+  }
+
   function seekPreview(time: number) {
     const duration = project.current?.audio.duration ?? 0;
     const nextTime = Math.min(duration, Math.max(0, time));
@@ -1729,6 +1817,7 @@ export function Studio({ status }: { status: StudioStatus }) {
     setResult(null);
     setOpenSection(null);
     setLines([]);
+    setLineTextDrafts({});
     setPreviewTime(0);
     setSequencePreviewPlaying(false);
     setSequencePreviewTime(0);
@@ -1748,7 +1837,7 @@ export function Studio({ status }: { status: StudioStatus }) {
       setPhase({ kind: "working", step, progress: 0 });
       const speechFile = new File([speech], "audio.wav", { type: "audio/wav" });
       const audioPath = await uploadTemporaryMedia(speechFile, "audio");
-      const response = await transcribe.mutateAsync(audioPath);
+      const response = await transcribe.mutateAsync({ path: audioPath, language: transcriptionLanguage });
       void queryClient.invalidateQueries({ queryKey: studioStatusQuery.queryKey });
       if (!response.ok) throw new StudioError(response.error, response.detail);
 
@@ -2299,6 +2388,24 @@ export function Studio({ status }: { status: StudioStatus }) {
 
       {stage === "upload" && (
         <section className="panel flex flex-col gap-4 rounded-2xl p-4">
+          <label htmlFor="transcription-language" className="block text-xs font-medium text-muted-foreground">
+            Transkripsiya tili
+            <select
+              id="transcription-language"
+              value={transcriptionLanguage}
+              disabled={busy || !allowed}
+              onChange={(event) =>
+                setTranscriptionLanguage(event.currentTarget.value as TranscriptionLanguage)
+              }
+              className="mt-1.5 w-full rounded-lg border border-border bg-background px-3 py-2.5 text-sm text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            >
+              <option value="auto">Avtomatik aniqlash</option>
+              <option value="uz">O‘zbekcha</option>
+            </select>
+          </label>
+          <p className="-mt-2 text-[11px] text-muted-foreground">
+            O‘zbekcha tanlansa, Whisper lotin imlosi va oʻ/gʻ apostroflariga yo‘naltiriladi.
+          </p>
           <button
             type="button"
             disabled={busy || !allowed}

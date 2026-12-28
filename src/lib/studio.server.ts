@@ -15,6 +15,10 @@ import { getSavedRenderedVideoForTelegram } from "./studio/projects.server";
 import { DAILY_LIMIT, type StudioStatus } from "./studio/limits";
 import { TELEGRAM_MAX_BYTES } from "./studio/telegram";
 import { ADMIN_BOT_COMMANDS, BOT_COMMANDS } from "./studio/bot-replies";
+import {
+  UZBEK_TRANSCRIPTION_PROMPT,
+  type TranscriptionLanguage,
+} from "./studio/transcription";
 
 const MAX_FAILED_LOGINS = 10;
 const MAX_AUDIO_BYTES = 24 * 1024 * 1024;
@@ -109,10 +113,13 @@ export async function deleteTemporaryMedia(path: string): Promise<void> {
   await removeTemporaryMedia(path);
 }
 
-export async function transcribeUploadedAudio(path: string): Promise<TranscribeResult> {
+export async function transcribeUploadedAudio(
+  path: string,
+  language: TranscriptionLanguage = "auto",
+): Promise<TranscribeResult> {
   try {
     const file = await takeTemporaryMedia(path, "audio");
-    return await transcribeWithGroq(file);
+    return await transcribeWithGroq(file, language);
   } finally {
     await removeTemporaryMedia(path);
   }
@@ -308,7 +315,10 @@ function wordsFrom(parsed: z.infer<typeof groqSchema>): TimedWord[] {
   });
 }
 
-export async function transcribeWithGroq(file: File): Promise<TranscribeResult> {
+export async function transcribeWithGroq(
+  file: File,
+  language: TranscriptionLanguage = "auto",
+): Promise<TranscribeResult> {
   const apiKey = process.env["GROQ_API_KEY"];
   if (!apiKey) return fail("Groq kaliti hali kiritilmagan.", "GROQ_API_KEY topilmadi");
 
@@ -325,6 +335,10 @@ export async function transcribeWithGroq(file: File): Promise<TranscribeResult> 
   form.append("response_format", "verbose_json");
   form.append("timestamp_granularities[]", "word");
   form.append("timestamp_granularities[]", "segment");
+  if (language === "uz") {
+    form.append("language", "uz");
+    form.append("prompt", UZBEK_TRANSCRIPTION_PROMPT);
+  }
 
   let response: Response;
   try {
