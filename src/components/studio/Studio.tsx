@@ -115,7 +115,7 @@ import {
 } from "@/components/ui/dialog";
 import { GlassButton } from "@/components/liquid-glass/glass-button";
 import { cn } from "@/lib/utils";
-import { CosmicKineticStudio } from "./CosmicKineticStudio";
+import { JustEditStudio } from "@/components/justedit/JustEditStudio";
 import { TextStudio } from "./TextStudio";
 
 type Step = "decode" | "subtitles" | "render";
@@ -296,7 +296,7 @@ function lineText(line: CodeLine): string {
   return line.pieces.map((piece) => piece.chars.join("")).join("");
 }
 
-type StudioMode = "song" | "text" | "cosmic";
+type StudioMode = "song" | "text" | "edit";
 
 export function Studio({ status }: { status: StudioStatus }) {
   const [mode, setMode] = useState<StudioMode>("song");
@@ -306,7 +306,7 @@ export function Studio({ status }: { status: StudioStatus }) {
         {([
           { id: "song", label: "Qo‘shiqdan video" },
           { id: "text", label: "Subtitrli Video" },
-          { id: "cosmic", label: "Cosmic Kinetic Lyrics" },
+          { id: "edit", label: "Video tahrirlash" },
         ] as const).map((option) => (
           <button
             key={option.id}
@@ -328,8 +328,8 @@ export function Studio({ status }: { status: StudioStatus }) {
       <div hidden={mode !== "text"}>
         <TextStudio />
       </div>
-      <div hidden={mode !== "cosmic"}>
-        <CosmicKineticStudio />
+      <div hidden={mode !== "edit"}>
+        <JustEditStudio status={status} />
       </div>
     </div>
   );
