@@ -304,7 +304,7 @@ export function Studio({ status }: { status: StudioStatus }) {
       <div role="group" aria-label="Video yaratish usuli" className="grid grid-cols-2 gap-1 rounded-xl border border-border bg-muted/45 p-1">
         {([
           { id: "song", label: "Qo‘shiqdan video" },
-          { id: "text", label: "Matnli video" },
+          { id: "text", label: "Subtitrli Video" },
         ] as const).map((option) => (
           <button
             key={option.id}

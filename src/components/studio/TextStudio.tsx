@@ -4,7 +4,6 @@ import {
   Download,
   Film,
   ImagePlus,
-  Loader2,
   Music2,
   RefreshCw,
   Search,
@@ -53,6 +52,13 @@ type LibraryState =
   | { kind: "saving" }
   | { kind: "saved" }
   | { kind: "error"; message: string };
+type TextFlowStage = "upload" | "style" | "result";
+
+const TEXT_FLOW_STAGES: { id: TextFlowStage; label: string }[] = [
+  { id: "upload", label: "Yuklash" },
+  { id: "style", label: "Uslub" },
+  { id: "result", label: "Natija" },
+];
 
 const MAX_IMAGE_BYTES = 20 * 1024 * 1024;
 const MAX_VIDEO_BYTES = 49 * 1024 * 1024;
@@ -229,6 +235,7 @@ export function TextStudio() {
   const [soundtrackLoading, setSoundtrackLoading] = useState(false);
   const [soundtrackError, setSoundtrackError] = useState<string | null>(null);
   const [libraryState, setLibraryState] = useState<LibraryState>({ kind: "idle" });
+  const [flowStage, setFlowStage] = useState<TextFlowStage>("upload");
   const [selectedStyleId, setSelectedStyleId] = useState("remotion-captioneer:preset:tiktok");
   const [activeSource, setActiveSource] = useState<CaptionStyleSource | "all">("all");
   const [styleSearch, setStyleSearch] = useState("");
@@ -242,6 +249,7 @@ export function TextStudio() {
   const backgroundInputRef = useRef<HTMLInputElement>(null);
   const soundtrackInputRef = useRef<HTMLInputElement>(null);
   const backgroundVideoRef = useRef<HTMLVideoElement>(null);
+  const flowTopRef = useRef<HTMLElementTagNameMap["section"]>(null);
   const backgroundUrlRef = useRef<string | null>(null);
   const resultUrlRef = useRef<string | null>(null);
   const selectedStyle =
@@ -249,6 +257,8 @@ export function TextStudio() {
   const textPosition = positionOverride ?? getDefaultTextPosition(selectedStyle);
   const maximumDuration = Math.max(30, Math.ceil(soundtrack?.audio.duration ?? 0));
   const settingsLocked = exportState.kind === "rendering" || libraryState.kind === "saving";
+  const activeStageIndex = Math.max(0, TEXT_FLOW_STAGES.findIndex((step) => step.id === flowStage));
+  const resultStageAvailable = result !== null;
   const filteredStyles = CAPTION_STYLE_PRESETS.filter((preset) => {
     const matchesSource = activeSource === "all" || preset.source === activeSource;
     const query = styleSearch.trim().toLocaleLowerCase();
@@ -274,6 +284,12 @@ export function TextStudio() {
     setResult(null);
     setExportState({ kind: "idle" });
     setLibraryState({ kind: "idle" });
+  }
+
+  function goToStage(next: TextFlowStage): void {
+    if (next === "result" && !resultStageAvailable) return;
+    setFlowStage(next);
+    requestAnimationFrame(() => flowTopRef.current?.scrollIntoView({ behavior: "smooth", block: "start" }));
   }
 
   async function chooseBackground(file: File): Promise<void> {
@@ -426,7 +442,7 @@ export function TextStudio() {
   }
 
   async function createVideo(): Promise<void> {
-    if (!text.trim() || exportState.kind === "rendering") return;
+    if (!text.trim() || !soundtrack || exportState.kind === "rendering") return;
     clearResult();
     setExportState({ kind: "rendering", progress: 0 });
     const renderBackgroundVideo = background?.kind === "video" ? backgroundVideoRef.current : null;
@@ -459,6 +475,8 @@ export function TextStudio() {
       };
       setResult(nextResult);
       setExportState({ kind: "idle" });
+      setFlowStage("result");
+      requestAnimationFrame(() => flowTopRef.current?.scrollIntoView({ behavior: "smooth", block: "start" }));
       await saveTextResultToLibrary(nextResult);
     } catch (error) {
       setExportState({
@@ -471,9 +489,172 @@ export function TextStudio() {
     }
   }
 
+  function renderSoundtrackSection() {
+    return (
+      <section className="panel rounded-2xl p-4">
+        <input
+          ref={soundtrackInputRef}
+          type="file"
+          accept="audio/*,video/*,.mp3,.m4a,.wav,.ogg,.aac,.flac,.mp4,.mov,.webm,.m4v"
+          className="sr-only"
+          aria-label="Matnli videoga qo‘shiladigan ovoz"
+          disabled={soundtrackLoading || settingsLocked}
+          onChange={(event) => {
+            const file = event.currentTarget.files?.[0];
+            event.currentTarget.value = "";
+            if (file) void chooseSoundtrack(file);
+          }}
+        />
+        <div className="flex items-center justify-between gap-3">
+          <div className="min-w-0">
+            <h2 className="text-sm font-semibold">Qo‘shiq yoki video ovozi</h2>
+            <p className="mt-1 truncate text-xs text-muted-foreground">
+              {soundtrackLoading
+                ? "Ovoz o‘qilmoqda…"
+                : soundtrack
+                  ? `${soundtrack.file.name} · ${soundtrack.audio.duration.toFixed(1)} s`
+                  : "Avval MP3 yoki ovozli video yuklang"}
+            </p>
+          </div>
+          <span className="grid size-9 shrink-0 place-items-center rounded-lg bg-muted text-muted-foreground">
+            <Music2 className="size-4" aria-hidden="true" />
+          </span>
+        </div>
+        <div className="mt-3 flex flex-wrap gap-2">
+          <button
+            type="button"
+            disabled={soundtrackLoading || settingsLocked}
+            onClick={() => soundtrackInputRef.current?.click()}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-border px-3 py-2 text-xs font-medium transition hover:bg-accent disabled:opacity-50"
+          >
+            <UploadCloud className="size-3.5" aria-hidden="true" />
+            {soundtrack ? "Ovoz faylini almashtirish" : "Qo‘shiq yoki video tanlash"}
+          </button>
+          {soundtrack && (
+            <button
+              type="button"
+              disabled={settingsLocked}
+              onClick={removeSoundtrack}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-border px-3 py-2 text-xs font-medium transition hover:bg-accent disabled:opacity-50"
+            >
+              <Trash2 className="size-3.5" aria-hidden="true" /> Olib tashlash
+            </button>
+          )}
+        </div>
+        <p className="mt-2 text-[11px] text-muted-foreground">
+          Video faylining faqat ovozi olinadi. Davomiylikni ovoz uzunligiga moslang; qisqa video oxirida jimlik qo‘shiladi.
+        </p>
+        {soundtrackError && <p role="alert" className="mt-2 text-sm text-destructive">{soundtrackError}</p>}
+      </section>
+    );
+  }
+
+  function renderBackgroundSection() {
+    return (
+      <section className="panel rounded-2xl p-4">
+        <input
+          ref={backgroundInputRef}
+          type="file"
+          accept="image/*,video/mp4,video/webm,video/quicktime,.mp4,.webm,.mov"
+          className="sr-only"
+          aria-label="Video foni uchun rasm yoki video"
+          disabled={backgroundLoading || settingsLocked}
+          onChange={(event) => {
+            const file = event.currentTarget.files?.[0];
+            event.currentTarget.value = "";
+            if (file) void chooseBackground(file);
+          }}
+        />
+        <div className="flex items-center justify-between gap-3">
+          <div className="min-w-0">
+            <h2 className="text-sm font-semibold">Fon</h2>
+            <p className="mt-1 truncate text-xs text-muted-foreground">
+              {backgroundLoading
+                ? "Fon yuklanmoqda…"
+                : background?.file.name ?? "Rasm yoki video qo‘shing · ixtiyoriy"}
+            </p>
+          </div>
+          <span className="grid size-9 shrink-0 place-items-center rounded-lg bg-muted text-muted-foreground">
+            {background?.kind === "video" ? <Film className="size-4" aria-hidden="true" /> : <ImagePlus className="size-4" aria-hidden="true" />}
+          </span>
+        </div>
+        <div className="mt-3 flex flex-wrap gap-2">
+          <button
+            type="button"
+            disabled={backgroundLoading || settingsLocked}
+            onClick={() => backgroundInputRef.current?.click()}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-border px-3 py-2 text-xs font-medium transition hover:bg-accent disabled:opacity-50"
+          >
+            <UploadCloud className="size-3.5" aria-hidden="true" />
+            {background ? "Fon faylini almashtirish" : "Rasm yoki video tanlash"}
+          </button>
+          {background && (
+            <button
+              type="button"
+              disabled={settingsLocked}
+              onClick={removeBackground}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-border px-3 py-2 text-xs font-medium transition hover:bg-accent disabled:opacity-50"
+            >
+              <Trash2 className="size-3.5" aria-hidden="true" /> Olib tashlash
+            </button>
+          )}
+        </div>
+        <p className="mt-2 text-[11px] text-muted-foreground">Rasm 20 MB, video 49 MB gacha.</p>
+        {backgroundError && <p role="alert" className="mt-2 text-sm text-destructive">{backgroundError}</p>}
+      </section>
+    );
+  }
+
   return (
-    <section className="flex flex-col gap-4" aria-label="Matnli video studiyasi">
-      <div className="grid gap-4 lg:grid-cols-[minmax(0,0.9fr)_minmax(0,1.1fr)] lg:items-start">
+    <section ref={flowTopRef} className="flex flex-col gap-4" aria-label="Subtitrli Video">
+      <nav aria-label="Subtitrli Video bosqichlari" className="grid grid-cols-3 gap-2">
+        {TEXT_FLOW_STAGES.map((item, index) => {
+          const locked = (item.id === "style" && !soundtrack) || (item.id === "result" && !resultStageAvailable);
+          const state = index < activeStageIndex ? "done" : index === activeStageIndex ? "active" : "todo";
+          return (
+            <button
+              key={item.id}
+              type="button"
+              disabled={settingsLocked || backgroundLoading || soundtrackLoading || locked}
+              aria-current={state === "active" ? "step" : undefined}
+              onClick={() => goToStage(item.id)}
+              className={cn(
+                "flex min-w-0 flex-col gap-1.5 rounded-xl border px-3 py-2.5 text-left transition disabled:cursor-not-allowed",
+                state === "active"
+                  ? "border-primary bg-primary/10"
+                  : state === "done"
+                    ? "border-border hover:border-foreground/30"
+                    : "border-border opacity-55",
+              )}
+            >
+              <span className="text-[10px] font-medium tracking-wide text-muted-foreground uppercase">
+                {activeStageIndex + 1} / 3
+              </span>
+              <span className={cn("truncate text-sm font-semibold", state === "active" ? "text-foreground" : "text-muted-foreground")}>
+                {item.label}
+              </span>
+            </button>
+          );
+        })}
+      </nav>
+
+      {flowStage === "upload" && (
+        <div className="flex flex-col gap-4">
+          {renderSoundtrackSection()}
+          {renderBackgroundSection()}
+          <button
+            type="button"
+            disabled={!soundtrack || backgroundLoading || soundtrackLoading || settingsLocked}
+            onClick={() => goToStage("style")}
+            className="btn-primary w-full rounded-xl px-4 py-3 text-sm font-semibold disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            Uslub va matnni sozlashga o‘tish
+          </button>
+        </div>
+      )}
+
+      {flowStage === "style" && (
+        <div className="grid gap-4 lg:grid-cols-[minmax(0,0.9fr)_minmax(0,1.1fr)] lg:items-start">
         <section className="panel rounded-2xl p-4 lg:sticky lg:top-4">
           <div className="mb-3 flex items-center justify-between gap-3">
             <div>
@@ -681,114 +862,6 @@ export function TextStudio() {
             <p className="mt-2 text-xs text-muted-foreground">Matnni xohlagan payt tahrirlang. Qator tashlash uchun Enter bosing.</p>
           </section>
 
-          <section className="panel rounded-2xl p-4">
-            <input
-              ref={backgroundInputRef}
-              type="file"
-              accept="image/*,video/mp4,video/webm,video/quicktime,.mp4,.webm,.mov"
-              className="sr-only"
-              aria-label="Video foni uchun rasm yoki video"
-              disabled={backgroundLoading || settingsLocked}
-              onChange={(event) => {
-                const file = event.target.files?.[0];
-                event.target.value = "";
-                if (file) void chooseBackground(file);
-              }}
-            />
-            <div className="flex items-center justify-between gap-3">
-              <div className="min-w-0">
-                <h2 className="text-sm font-semibold">Fon</h2>
-                <p className="mt-1 truncate text-xs text-muted-foreground">
-                  {backgroundLoading
-                    ? "Fon yuklanmoqda…"
-                    : background?.file.name ?? "Rasm yoki video qo‘shing · ixtiyoriy"}
-                </p>
-              </div>
-              <span className="grid size-9 shrink-0 place-items-center rounded-lg bg-muted text-muted-foreground">
-                {background?.kind === "video" ? <Film className="size-4" aria-hidden="true" /> : <ImagePlus className="size-4" aria-hidden="true" />}
-              </span>
-            </div>
-            <div className="mt-3 flex flex-wrap gap-2">
-              <button
-                type="button"
-                disabled={backgroundLoading || settingsLocked}
-                onClick={() => backgroundInputRef.current?.click()}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-border px-3 py-2 text-xs font-medium transition hover:bg-accent disabled:opacity-50"
-              >
-                <UploadCloud className="size-3.5" aria-hidden="true" />
-                {background ? "Fon faylini almashtirish" : "Rasm yoki video tanlash"}
-              </button>
-              {background && (
-                <button
-                  type="button"
-                  disabled={settingsLocked}
-                  onClick={removeBackground}
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-border px-3 py-2 text-xs font-medium transition hover:bg-accent disabled:opacity-50"
-                >
-                  <Trash2 className="size-3.5" aria-hidden="true" /> Olib tashlash
-                </button>
-              )}
-            </div>
-            <p className="mt-2 text-[11px] text-muted-foreground">Rasm 20 MB, video 49 MB gacha.</p>
-            {backgroundError && <p role="alert" className="mt-2 text-sm text-destructive">{backgroundError}</p>}
-          </section>
-
-          <section className="panel rounded-2xl p-4">
-            <input
-              ref={soundtrackInputRef}
-              type="file"
-              accept="audio/*,video/*,.mp3,.m4a,.wav,.ogg,.aac,.flac,.mp4,.mov,.webm,.m4v"
-              className="sr-only"
-              aria-label="Matnli videoga qo‘shiladigan ovoz"
-              disabled={soundtrackLoading || settingsLocked}
-              onChange={(event) => {
-                const file = event.currentTarget.files?.[0];
-                event.currentTarget.value = "";
-                if (file) void chooseSoundtrack(file);
-              }}
-            />
-            <div className="flex items-center justify-between gap-3">
-              <div className="min-w-0">
-                <h2 className="text-sm font-semibold">Qo‘shiq yoki video ovozi</h2>
-                <p className="mt-1 truncate text-xs text-muted-foreground">
-                  {soundtrackLoading
-                    ? "Ovoz o‘qilmoqda…"
-                    : soundtrack
-                      ? `${soundtrack.file.name} · ${soundtrack.audio.duration.toFixed(1)} s`
-                      : "MP3 yoki ovozli video qo‘shing · ixtiyoriy"}
-                </p>
-              </div>
-              <span className="grid size-9 shrink-0 place-items-center rounded-lg bg-muted text-muted-foreground">
-                <Music2 className="size-4" aria-hidden="true" />
-              </span>
-            </div>
-            <div className="mt-3 flex flex-wrap gap-2">
-              <button
-                type="button"
-                disabled={soundtrackLoading || settingsLocked}
-                onClick={() => soundtrackInputRef.current?.click()}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-border px-3 py-2 text-xs font-medium transition hover:bg-accent disabled:opacity-50"
-              >
-                <UploadCloud className="size-3.5" aria-hidden="true" />
-                {soundtrack ? "Ovoz faylini almashtirish" : "Qo‘shiq yoki video tanlash"}
-              </button>
-              {soundtrack && (
-                <button
-                  type="button"
-                  disabled={settingsLocked}
-                  onClick={removeSoundtrack}
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-border px-3 py-2 text-xs font-medium transition hover:bg-accent disabled:opacity-50"
-                >
-                  <Trash2 className="size-3.5" aria-hidden="true" /> Olib tashlash
-                </button>
-              )}
-            </div>
-            <p className="mt-2 text-[11px] text-muted-foreground">
-              Video faylining faqat ovozi olinadi. Davomiylikni ovoz uzunligiga moslang; qisqa video oxirida jimlik qo‘shiladi.
-            </p>
-            {soundtrackError && <p role="alert" className="mt-2 text-sm text-destructive">{soundtrackError}</p>}
-          </section>
-
           <section className="panel min-w-0 rounded-2xl p-4">
             <div className="flex items-start justify-between gap-3">
               <div>
@@ -872,9 +945,17 @@ export function TextStudio() {
             {exportState.kind === "rendering" && (
               <div className="mb-3" aria-live="polite">
                 <div className="flex items-center justify-between text-xs">
-                  <span>MP4 yaratilmoqda…</span><span className="font-mono text-muted-foreground">{Math.round(exportState.progress * 100)}%</span>
+                  <span>MP4 yaratilmoqda…</span>
+                  <span className="font-mono text-muted-foreground">{Math.round(exportState.progress * 100)}%</span>
                 </div>
-                <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-muted" role="progressbar" aria-label="Video tayyorlanishi" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(exportState.progress * 100)}>
+                <div
+                  className="mt-2 h-1.5 overflow-hidden rounded-full bg-muted"
+                  role="progressbar"
+                  aria-label="Video tayyorlanishi"
+                  aria-valuemin={0}
+                  aria-valuemax={100}
+                  aria-valuenow={Math.round(exportState.progress * 100)}
+                >
                   <div className="h-full rounded-full bg-primary transition-[width]" style={{ width: `${exportState.progress * 100}%` }} />
                 </div>
               </div>
@@ -887,31 +968,21 @@ export function TextStudio() {
             )}
             <button
               type="button"
-              disabled={
-                !text.trim() ||
-                exportState.kind === "rendering" ||
-                backgroundLoading ||
-                soundtrackLoading ||
-                libraryState.kind === "saving"
-              }
+              disabled={!text.trim() || exportState.kind === "rendering" || backgroundLoading || soundtrackLoading || libraryState.kind === "saving"}
               onClick={() => void createVideo()}
               className="btn-primary flex w-full items-center justify-center gap-2 rounded-xl px-4 py-3 text-sm font-semibold disabled:cursor-not-allowed disabled:opacity-50"
             >
-              {exportState.kind === "rendering" || libraryState.kind === "saving" ? (
-                <Loader2 className="size-4 animate-spin" aria-hidden="true" />
-              ) : (
-                <RefreshCw className="size-4" aria-hidden="true" />
-              )}
-              {exportState.kind === "rendering"
-                ? "Video yaratilmoqda…"
-                : libraryState.kind === "saving"
-                  ? "Kutubxonaga saqlanmoqda…"
-                  : result
-                    ? "Qayta yaratish"
-                    : "MP4 yaratish"}
+              <RefreshCw className={cn("size-4", exportState.kind === "rendering" && "animate-spin")} aria-hidden="true" />
+              {exportState.kind === "rendering" ? "Video yaratilmoqda…" : "MP4 yaratish"}
             </button>
           </section>
 
+        </div>
+      </div>
+      )}
+
+      {flowStage === "result" && (
+        <div className="flex flex-col gap-4">
           {result && (
             <section className="panel rounded-2xl p-4">
               <div className="flex items-center justify-between gap-3">
@@ -951,8 +1022,18 @@ export function TextStudio() {
               )}
             </section>
           )}
+
+          {result && (
+            <button
+              type="button"
+              onClick={() => goToStage("style")}
+              className="rounded-xl border border-border px-4 py-3 text-sm font-semibold transition hover:bg-accent"
+            >
+              Sozlamalarni o‘zgartirish
+            </button>
+          )}
         </div>
-      </div>
+      )}
     </section>
   );
 }
