@@ -2021,7 +2021,7 @@ export function Studio({ status }: { status: StudioStatus }) {
       >
         <DialogContent
           id="studio-project-library"
-          className="panel flex max-h-[90dvh] w-[calc(100vw-2rem)] max-w-3xl flex-col gap-0 overflow-hidden rounded-2xl p-0"
+          className="panel flex h-dvh max-h-dvh w-screen max-w-none flex-col gap-0 overflow-hidden rounded-none p-0 sm:h-[90dvh] sm:max-h-[90dvh] sm:w-[calc(100vw-3rem)] sm:max-w-5xl sm:rounded-2xl"
         >
           <DialogHeader className="border-b border-border p-4 pr-12 text-left sm:p-5">
             <div className="flex items-center justify-between gap-3">
@@ -2094,9 +2094,11 @@ export function Studio({ status }: { status: StudioStatus }) {
                 Bu nom yoki faylga mos loyiha topilmadi.
               </p>
             ) : (
-              <ul className="mt-4 grid gap-2.5" aria-label="Saqlangan loyihalar ro‘yxati">
+              <ul className="mt-4 grid grid-cols-4 gap-1 sm:grid-cols-5 xl:grid-cols-6" aria-label="Saqlangan loyihalar ro‘yxati">
                 {filteredSavedProjects.map((saved) => {
                   const sourceIsVideo = isSavedSourceVideo(saved.sourceFileName);
+                  const canPreviewVideo = sourceIsVideo || Boolean(saved.renderFileName);
+                  const previewing = savedVideoPreview?.id === saved.id;
                   const updatedDate = new Date(saved.updatedAt).toLocaleDateString("uz-UZ", {
                     day: "numeric",
                     month: "short",
@@ -2113,55 +2115,99 @@ export function Studio({ status }: { status: StudioStatus }) {
                     loadingSavedVideoId !== null ||
                     sendingSavedProjectVideoId !== null;
                   return (
-                    <li key={saved.id} className="rounded-xl border border-white/10 bg-background/25 p-3 transition-colors hover:border-white/20 sm:p-4">
-                      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-                        <div className="flex min-w-0 items-start gap-3">
-                          <span className="grid size-10 shrink-0 place-items-center rounded-xl bg-primary/10 text-primary" aria-hidden="true">
-                            {sourceIsVideo ? <Film className="size-5" /> : <Music2 className="size-5" />}
-                          </span>
-                          <div className="min-w-0 flex-1">
-                            {sourceIsVideo ? (
-                              <button
-                                type="button"
-                                disabled={loadingSavedVideoId !== null}
-                                onClick={() => void previewSavedVideo(saved.id)}
-                                aria-label={`“${saved.title}” videosini ${savedVideoPreview?.id === saved.id ? "yopish" : "ko‘rish"}`}
-                                aria-expanded={savedVideoPreview?.id === saved.id}
-                                title={savedVideoPreview?.id === saved.id ? "Videoni yopish" : "Asl videoni ko‘rish"}
-                                className="inline-flex max-w-full items-center gap-1.5 truncate text-left text-sm font-semibold text-foreground hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-60"
-                              >
-                                {loadingSavedVideoId === saved.id && <Loader2 className="size-3.5 shrink-0 animate-spin" aria-hidden="true" />}
-                                <span className="truncate">{saved.title}</span>
-                              </button>
-                            ) : (
-                              <p className="truncate text-sm font-semibold" title={saved.title}>{saved.title}</p>
-                            )}
-                            <p className="mt-1 truncate text-xs text-muted-foreground" title={saved.sourceFileName}>
-                              {sourceIsVideo ? "Video" : "Manba"}: {saved.sourceFileName}
-                            </p>
-                            {saved.backgroundFileName && (
-                              <p className="mt-0.5 truncate text-xs text-muted-foreground" title={saved.backgroundFileName}>
-                                Fon: {saved.backgroundFileName}
-                              </p>
-                            )}
-                            <time dateTime={saved.updatedAt} className="mt-1.5 block text-[11px] text-muted-foreground">
-                              Tahrirlangan: {updatedDate}
-                            </time>
+                    <li
+                      key={saved.id}
+                      className={cn("min-w-0 overflow-hidden rounded-lg", previewing && "col-span-full")}
+                    >
+                      <article className="min-w-0">
+                        {previewing ? (
+                          <div className="relative overflow-hidden rounded-lg border border-white/10 bg-black">
+                            <video
+                              src={savedVideoPreview.url}
+                              controls
+                              playsInline
+                              preload="metadata"
+                              aria-label={`${savedVideoPreview.title} videosi`}
+                              className="block max-h-[48dvh] w-full bg-black object-contain"
+                            >
+                              Videoni bu brauzerda ko‘rib bo‘lmaydi.
+                            </video>
+                            <button
+                              type="button"
+                              onClick={() => setSavedVideoPreview(null)}
+                              aria-label="Videoni yopish"
+                              className="absolute right-2 top-2 rounded-md bg-black/70 px-2.5 py-1.5 text-xs font-medium text-white backdrop-blur transition hover:bg-black/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"
+                            >
+                              Yopish
+                            </button>
                           </div>
-                        </div>
-                        <div className="grid w-full shrink-0 grid-cols-2 gap-2 sm:flex sm:w-auto">
+                        ) : (
+                          <button
+                            type="button"
+                            disabled={canPreviewVideo ? loadingSavedVideoId !== null : projectBusy || loadingSavedVideoId !== null}
+                            onClick={() =>
+                              canPreviewVideo
+                                ? void previewSavedVideo(saved.id)
+                                : void openSavedProject(saved.id)
+                            }
+                            aria-label={
+                              canPreviewVideo
+                                ? `“${saved.title}” videosini ko‘rish`
+                                : `“${saved.title}” loyihasini ochish`
+                            }
+                            className="group relative block aspect-square w-full overflow-hidden rounded-lg border border-white/10 bg-black text-left transition hover:border-primary/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-wait disabled:opacity-60"
+                          >
+                            <span className="absolute inset-0 bg-gradient-to-br from-primary/45 via-violet-950/65 to-zinc-950" aria-hidden="true" />
+                            <span className="absolute inset-x-0 top-0 h-1/2 bg-gradient-to-b from-white/[0.08] to-transparent" aria-hidden="true" />
+                            <span className="absolute left-2 top-2 inline-flex items-center gap-1 rounded-md bg-black/45 px-1.5 py-1 text-[9px] font-medium text-white/90 backdrop-blur">
+                              {canPreviewVideo ? (
+                                <Film className="size-3" aria-hidden="true" />
+                              ) : (
+                                <Music2 className="size-3" aria-hidden="true" />
+                              )}
+                              {saved.renderFileName ? "MP4" : sourceIsVideo ? "Video" : "Audio"}
+                            </span>
+                            <span className="absolute inset-0 grid place-items-center" aria-hidden="true">
+                              <span className="grid size-10 place-items-center rounded-full border border-white/30 bg-black/35 text-white/90 shadow-lg backdrop-blur-sm transition group-hover:scale-105 group-hover:bg-black/55">
+                                {loadingSavedVideoId === saved.id ? (
+                                  <Loader2 className="size-4 animate-spin" />
+                                ) : canPreviewVideo ? (
+                                  <Play className="ml-0.5 size-4 fill-current" />
+                                ) : (
+                                  <FolderOpen className="size-4" />
+                                )}
+                              </span>
+                            </span>
+                            <span className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/90 via-black/40 to-transparent px-2 pb-2 pt-8">
+                              <span className="line-clamp-2 block text-[11px] font-semibold leading-tight text-white">
+                                {saved.title}
+                              </span>
+                              <span className="mt-1 block text-[9px] text-white/65">{updatedDate}</span>
+                            </span>
+                          </button>
+                        )}
+                        <p className="mt-1.5 truncate text-[10px] text-muted-foreground" title={saved.sourceFileName}>
+                          {saved.sourceFileName}
+                        </p>
+                        {saved.backgroundFileName && (
+                          <p className="truncate text-[9px] text-muted-foreground/75" title={saved.backgroundFileName}>
+                            Fon: {saved.backgroundFileName}
+                          </p>
+                        )}
+                        <div className="mt-1 flex items-center justify-between">
                           <button
                             type="button"
                             disabled={projectBusy || loadingSavedVideoId !== null}
                             onClick={() => void openSavedProject(saved.id)}
-                            className="btn-primary inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg px-3 py-2 text-xs font-semibold disabled:cursor-wait disabled:opacity-60 sm:flex-none"
+                            aria-label={`“${saved.title}” loyihasini ochish`}
+                            title="Loyihani ochish"
+                            className="grid size-5 min-[380px]:size-7 place-items-center rounded-md text-muted-foreground transition hover:bg-white/10 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-wait disabled:opacity-50 sm:size-8"
                           >
                             {loadingSavedProjectId === saved.id ? (
                               <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />
                             ) : (
                               <FolderOpen className="size-3.5" aria-hidden="true" />
                             )}
-                            {loadingSavedProjectId === saved.id ? "Ochilyapti…" : "Ochish"}
                           </button>
                           {initData && (
                             <button
@@ -2169,23 +2215,14 @@ export function Studio({ status }: { status: StudioStatus }) {
                               disabled={!saved.renderFileName || renderTooLargeForTelegram || projectDeleting}
                               onClick={() => void sendSavedVideoToTelegram(saved.id, saved.title)}
                               aria-label={`“${saved.title}” MP4 ni Telegramga yuborish`}
-                              title={renderTooLargeForTelegram ? "Telegramga yuborish uchun MP4 49 MB dan kichik bo‘lishi kerak" : saved.renderFileName ? "Saqlangan MP4 ni chatga yuborish" : "Avval MP4 ni yarating va loyiha bilan saqlang"}
-                              className="inline-flex min-w-0 items-center justify-center gap-1.5 rounded-lg border border-primary/30 bg-primary/10 px-3 py-2 text-xs font-semibold text-foreground transition hover:bg-primary/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50"
+                              title={renderTooLargeForTelegram ? "MP4 49 MB dan kichik bo‘lishi kerak" : saved.renderFileName ? "MP4 ni Telegramga yuborish" : "Avval MP4 yarating"}
+                              className="grid size-5 min-[380px]:size-7 place-items-center rounded-md text-muted-foreground transition hover:bg-primary/15 hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-40 sm:size-8"
                             >
                               {sendingSavedProjectVideoId === saved.id ? (
                                 <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />
                               ) : (
                                 <Send className="size-3.5" aria-hidden="true" />
                               )}
-                              <span className="truncate">
-                                {sendingSavedProjectVideoId === saved.id
-                                  ? "Yuborilmoqda…"
-                                  : saved.renderFileName
-                                    ? renderTooLargeForTelegram
-                                      ? "49 MB dan katta"
-                                      : "Botga yuborish"
-                                    : "MP4 yo‘q"}
-                              </span>
                             </button>
                           )}
                           <button
@@ -2194,34 +2231,16 @@ export function Studio({ status }: { status: StudioStatus }) {
                             onClick={() => void deleteProjectFromLibrary(saved.id)}
                             aria-label={`“${saved.title}” loyihasini o‘chirish`}
                             title="Loyihani o‘chirish"
-                            className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg border border-border px-3 py-2 text-xs font-medium text-muted-foreground transition hover:border-destructive/50 hover:bg-destructive/10 hover:text-destructive focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50 sm:flex-none"
+                            className="grid size-5 min-[380px]:size-7 place-items-center rounded-md text-muted-foreground transition hover:bg-destructive/10 hover:text-destructive focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50 sm:size-8"
                           >
                             {deletingSavedProjectId === saved.id ? (
                               <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />
                             ) : (
                               <Trash2 className="size-3.5" aria-hidden="true" />
                             )}
-                            O‘chirish
                           </button>
                         </div>
-                      </div>
-                      {savedVideoPreview?.id === saved.id && (
-                        <section
-                          id={`saved-video-preview-${saved.id}`}
-                          className="mt-3 rounded-lg border border-primary/25 bg-background/30 p-2.5"
-                        >
-                          <video
-                            src={savedVideoPreview.url}
-                            controls
-                            playsInline
-                            preload="metadata"
-                            aria-label={`${savedVideoPreview.title} videosi`}
-                            className="max-h-[48dvh] w-full rounded-lg bg-black object-contain"
-                          >
-                            Videoni bu brauzerda ko‘rib bo‘lmaydi.
-                          </video>
-                        </section>
-                      )}
+                      </article>
                     </li>
                   );
                 })}

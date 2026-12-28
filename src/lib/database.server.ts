@@ -274,15 +274,25 @@ export async function getStudioProjectRecord(
 export async function getStudioProjectVideoRecord(
   ownerKey: string,
   id: string,
-): Promise<Pick<StudioProjectRecord, "id" | "title" | "source_file_name" | "audio_path"> | null> {
+): Promise<
+  Pick<
+    StudioProjectRecord,
+    "id" | "title" | "source_file_name" | "audio_path" | "render_path" | "render_file_name"
+  > | null
+> {
   await ensureSchema();
   const rows = await database()`
-    SELECT id, title, source_file_name, audio_path
+    SELECT id, title, source_file_name, audio_path, render_path, render_file_name
     FROM public.studio_projects
     WHERE owner_key = ${ownerKey} AND id = ${id}::uuid
     LIMIT 1
   `;
-  return (rows[0] as unknown as Pick<StudioProjectRecord, "id" | "title" | "source_file_name" | "audio_path"> | undefined) ?? null;
+  return (
+    (rows[0] as unknown as Pick<
+      StudioProjectRecord,
+      "id" | "title" | "source_file_name" | "audio_path" | "render_path" | "render_file_name"
+    > | undefined) ?? null
+  );
 }
 
 export async function saveStudioProjectRecord(

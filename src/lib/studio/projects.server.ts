@@ -180,8 +180,19 @@ export async function getSavedProjectVideoPreview(input: unknown): Promise<{
   const ownerKey = await ownerKeyFor(ownerToken);
   const project = await getStudioProjectVideoRecord(ownerKey, id);
   if (!project) throw new Error("Loyiha kutubxonada topilmadi.");
+  if (project.render_path && project.render_file_name) {
+    if (!isProjectAssetPath(project.render_path, ownerKey, id, "render")) {
+      throw new Error("Saqlangan MP4 manzili noto‘g‘ri.");
+    }
+    return {
+      title: project.title,
+      fileName: project.render_file_name,
+      url: await createProjectAssetDownloadUrl(project.render_path),
+    };
+  }
+
   if (!isSavedSourceVideo(project.source_file_name)) {
-    throw new Error("Bu loyihaning manba fayli video emas.");
+    throw new Error("Bu loyihada ko‘rish uchun video saqlanmagan.");
   }
   if (!isProjectAssetPath(project.audio_path, ownerKey, id, "audio")) {
     throw new Error("Loyiha video manzili noto‘g‘ri.");
