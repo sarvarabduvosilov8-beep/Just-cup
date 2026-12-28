@@ -1,15 +1,32 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import {
+  ArrowLeftRight,
+  Bot,
+  Captions,
+  Check,
+  Clapperboard,
   Download,
+  Film,
+  FolderOpen,
+  LayoutTemplate,
+  Music2,
   Pause,
   Play,
   Plus,
   Redo2,
+  Save,
+  Sparkles,
+  Sticker,
   Trash2,
+  Type,
   Undo2,
   UploadCloud,
+  Wand2,
   X,
+  type LucideIcon,
 } from "lucide-react";
+import { AnimatePresence, motion } from "motion/react";
+import { gsap } from "gsap";
 import { useServerFn } from "@tanstack/react-start";
 import {
   createJustEditExportPathFn,
@@ -124,7 +141,14 @@ import {
   serializeVtt,
 } from "@/lib/justedit/subtitles";
 import type { JustEditRenderQuality } from "@/lib/justedit/export";
+import { AudioWaveformPreview } from "./AudioWaveformPreview";
 import { JustEditTimeline } from "./JustEditTimeline";
+import { LazyTemplatePreview } from "./LazyTemplatePreview";
+import { LottieSticker } from "./LottieSticker";
+import { MotionNodeGraph } from "./MotionNodeGraph";
+import { PixiMotionPreview } from "./PixiMotionPreview";
+import { PreviewTransformOverlay } from "./PreviewTransformOverlay";
+import { exportMixedAudioMp3 } from "@/lib/justedit/mp3-export";
 import { cn } from "@/lib/utils";
 
 const OWNER_KEY = "justedit.owner.v1";
@@ -174,6 +198,20 @@ const ANIM_PROPS: { id: JustEditAnimProp; label: string }[] = [
 
 const EASINGS: JustEditEasing[] = ["linear", "ease-in", "ease-out", "ease-in-out", "bezier"];
 const STICKERS = ["✨", "🔥", "💯", "❤️", "💫", "⭐", "🎬", "🎵", "😎", "🚀", "⚡", "🎯"];
+
+const TAB_ICONS: Record<SidebarTab, LucideIcon> = {
+  media: Film,
+  audio: Music2,
+  text: Type,
+  captions: Captions,
+  effects: Sparkles,
+  transitions: ArrowLeftRight,
+  stickers: Sticker,
+  templates: LayoutTemplate,
+  projects: FolderOpen,
+  ai: Bot,
+  motion: Wand2,
+};
 
 function getOwnerToken(): string {
   if (typeof window === "undefined") return "0".repeat(64);
@@ -227,15 +265,28 @@ function loadVideoElement(url: string): Promise<HTMLVideoElement | null> {
     video.muted = true;
     video.playsInline = true;
     video.preload = "auto";
+    video.setAttribute("playsinline", "");
     let settled = false;
+    let timer = 0;
     const finish = (value: HTMLVideoElement | null) => {
       if (settled) return;
       settled = true;
+      window.clearTimeout(timer);
       resolve(value);
     };
-    video.addEventListener("loadeddata", () => finish(video), { once: true });
+    const ready = () => {
+      if (video.readyState >= 1 && video.videoWidth > 0 && video.videoHeight > 0) finish(video);
+    };
+    timer = window.setTimeout(() => finish(video.readyState >= 1 ? video : null), 6000);
+    video.addEventListener("loadedmetadata", ready);
+    video.addEventListener("loadeddata", ready);
+    video.addEventListener("canplay", ready);
     video.addEventListener("error", () => finish(null), { once: true });
-    window.setTimeout(() => finish(video.readyState >= 1 ? video : null), 9000);
+    try {
+      video.load();
+    } catch {
+      // Some browsers throw if load() is called without a source; ignore.
+    }
   });
 }
 
@@ -296,6 +347,7 @@ export function JustEditStudio({ status }: { status: StudioStatus }) {
   const [saveStatus, setSaveStatus] = useState("Tayyor");
   const [notice, setNotice] = useState<string | null>(null);
   const [noticeError, setNoticeError] = useState(false);
+  const [templatePreviewId, setTemplatePreviewId] = useState("tiktok-intro");
   const [recoveryProject, setRecoveryProject] = useState<JustEditProject | null>(null);
   const [exportOpen, setExportOpen] = useState(false);
   const [exportQuality, setExportQuality] = useState<JustEditRenderQuality>("1080p");
@@ -346,6 +398,7 @@ export function JustEditStudio({ status }: { status: StudioStatus }) {
   const exportUrlRef = useRef<string | null>(null);
   const autosaveTimerRef = useRef<number | null>(null);
   const mediaInputRef = useRef<HTMLInputElement>(null);
+  const noticeRef = useRef<HTMLDivElement>(null);
   const captionInputRef = useRef<HTMLInputElement>(null);
   const presetInputRef = useRef<HTMLInputElement>(null);
   const referenceImageRef = useRef<HTMLInputElement>(null);
@@ -389,6 +442,15 @@ export function JustEditStudio({ status }: { status: StudioStatus }) {
       setNotice((current) => (current === message ? null : current));
     }, 5000);
   }, []);
+
+  useEffect(() => {
+    if (!notice || !noticeRef.current) return;
+    gsap.fromTo(
+      noticeRef.current,
+      { y: 16, opacity: 0, scale: 0.96 },
+      { y: 0, opacity: 1, scale: 1, duration: 0.26, ease: "power3.out" },
+    );
+  }, [notice]);
 
   // ── History ───────────────────────────────────────────────────────────────
   const commit = useCallback(
@@ -769,8 +831,12 @@ export function JustEditStudio({ status }: { status: StudioStatus }) {
           let assetWidth = 0;
           let assetHeight = 0;
           let thumbnailDataUrl: string | null = null;
+          let loadedVideo: HTMLVideoElement | null = null;
+          let loadedImage: HTMLImageElement | null = null;
+          let loadedBuffer: AudioBuffer | null = null;
           if (kind === "video") {
-            const video = await loadVideoElement(objectUrl);
+            loadedVideo = await loadVideoElement(objectUrl);
+            const video = loadedVideo;
             if (!video) throw new Error("Videoni ochib bo‘lmadi.");
             assetDuration = Number.isFinite(video.duration) ? video.duration : 0;
             assetWidth = video.videoWidth;
@@ -793,7 +859,8 @@ export function JustEditStudio({ status }: { status: StudioStatus }) {
             thumbnailDataUrl = createThumbnail(video, assetWidth, assetHeight);
             video.pause();
           } else if (kind === "image") {
-            const image = await loadImageElement(objectUrl);
+            loadedImage = await loadImageElement(objectUrl);
+            const image = loadedImage;
             if (!image) throw new Error("Rasmni ochib bo‘lmadi.");
             assetWidth = image.naturalWidth;
             assetHeight = image.naturalHeight;
@@ -801,6 +868,7 @@ export function JustEditStudio({ status }: { status: StudioStatus }) {
           } else {
             try {
               const buffer = await decodeAudioFile(file);
+              loadedBuffer = buffer;
               assetDuration = buffer.duration;
               audioBuffersRef.current.set(assetId, buffer);
               const waveform = waveformPeaks(buffer, 128);
@@ -825,7 +893,20 @@ export function JustEditStudio({ status }: { status: StudioStatus }) {
             thumbnailDataUrl,
             source: "device",
           };
-          await attachRuntimeMedia(asset, objectUrl);
+          if (loadedVideo) {
+            runtimeMediaRef.current.set(assetId, { asset, objectUrl, video: loadedVideo });
+          } else if (loadedImage) {
+            runtimeMediaRef.current.set(assetId, { asset, objectUrl, image: loadedImage });
+          } else if (loadedBuffer) {
+            runtimeMediaRef.current.set(assetId, {
+              asset,
+              objectUrl,
+              audioBuffer: loadedBuffer,
+              waveform: waveformsRef.current.get(assetId) ?? null,
+            });
+          } else {
+            await attachRuntimeMedia(asset, objectUrl);
+          }
           commit((current) => ({ ...current, media: [...current.media, asset] }));
           setMediaVersion((version) => version + 1);
           void uploadAssetToCloud(assetId, file, mimeType);
@@ -1267,6 +1348,28 @@ export function JustEditStudio({ status }: { status: StudioStatus }) {
     notify("Yangi loyiha yaratildi.");
   }, [notify, setPlayhead, stopPlayback]);
 
+  const exportAudioMp3 = useCallback(async () => {
+    try {
+      notify("MP3 yaratilmoqda (ffmpeg.wasm)…");
+      const blob = await exportMixedAudioMp3(
+        projectRef.current,
+        audioBuffersRef.current,
+        projectDuration(projectRef.current),
+      );
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = `${(projectRef.current.name || "justedit").slice(0, 40)}.mp3`;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 30000);
+      notify("MP3 tayyor.");
+    } catch (error) {
+      notify(errorText(error), true);
+    }
+  }, [notify]);
+
   // ── AI assistant, plan and video generation ──────────────────────────────
   const sendAiMessage = useCallback(async () => {
     const message = aiInput.trim();
@@ -1675,7 +1778,10 @@ export function JustEditStudio({ status }: { status: StudioStatus }) {
     : graphFrames[0] ?? null;
 
   return (
-    <section className="flex flex-col gap-4" aria-label="JustEDIT Studio">
+    <section
+      className="relative flex flex-col gap-3 overflow-hidden rounded-3xl border border-white/10 bg-[radial-gradient(circle_at_top_left,rgba(47,184,176,0.16),transparent_45%),linear-gradient(180deg,#0b0e17_0%,#070910_55%,#04050a_100%)] p-3 text-foreground shadow-[0_24px_80px_-40px_rgba(0,0,0,0.9)] sm:p-4"
+      aria-label="JustEDIT Studio"
+    >
       <input
         ref={mediaInputRef}
         type="file"
@@ -1755,71 +1861,112 @@ export function JustEditStudio({ status }: { status: StudioStatus }) {
         </div>
       )}
 
-      <header className="flex flex-wrap items-center gap-2 rounded-2xl border border-border bg-background/55 p-3">
-        <input
-          value={project.name}
-          onChange={(event) => commit((current) => ({ ...current, name: event.currentTarget.value.slice(0, 100) }), false)}
-          aria-label="Loyiha nomi"
-          className="min-w-[140px] flex-1 rounded-lg border border-border bg-background/70 px-2 py-1.5 text-sm font-semibold outline-none focus-visible:ring-2 focus-visible:ring-ring"
-        />
-        <span className="hidden text-[10px] text-muted-foreground sm:inline">{saveStatus}</span>
-        <button type="button" onClick={undo} disabled={!canUndo} title="Bekor qilish (Ctrl+Z)" className="rounded-lg border border-border px-2.5 py-1.5 text-xs disabled:opacity-40">
-          <Undo2 className="size-3.5" aria-hidden="true" />
-        </button>
-        <button type="button" onClick={redo} disabled={!canRedo} title="Qaytarish (Ctrl+Y)" className="rounded-lg border border-border px-2.5 py-1.5 text-xs disabled:opacity-40">
-          <Redo2 className="size-3.5" aria-hidden="true" />
-        </button>
-        <button type="button" onClick={togglePlay} className="inline-flex items-center gap-1.5 rounded-lg border border-border px-3 py-1.5 text-xs font-medium">
-          {playing ? <Pause className="size-3.5" aria-hidden="true" /> : <Play className="size-3.5" aria-hidden="true" />}
-          {playing ? "To‘xtatish" : "Ko‘rish"}
-        </button>
-        <button
-          type="button"
-          onClick={saveProjectToCloud}
-          disabled={cloudBusy === "save"}
-          className="rounded-lg border border-border px-3 py-1.5 text-xs font-medium disabled:opacity-50"
-        >
-          {cloudBusy === "save" ? "Saqlanmoqda…" : "Saqlash"}
-        </button>
-        <button
-          type="button"
-          onClick={() => setExportOpen(true)}
-          className="btn-primary inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold"
-        >
-          <Download className="size-3.5" aria-hidden="true" /> Eksport
-        </button>
+      <header className="sticky top-0 z-30 flex flex-wrap items-center gap-2 rounded-2xl border border-white/10 bg-[#0b0e17]/85 px-3 py-2 shadow-[0_12px_40px_-24px_rgba(0,0,0,0.9)] backdrop-blur-xl">
+        <div className="flex min-w-0 flex-1 items-center gap-2">
+          <span className="grid size-9 shrink-0 place-items-center rounded-xl bg-[#2FB8B0]/15 text-[#2FB8B0]">
+            <Clapperboard className="size-4" aria-hidden="true" />
+          </span>
+          <div className="min-w-0 flex-1">
+            <input
+              value={project.name}
+              onChange={(event) => commit((current) => ({ ...current, name: event.currentTarget.value.slice(0, 100) }), false)}
+              aria-label="Loyiha nomi"
+              className="w-full truncate rounded-lg border border-transparent bg-transparent px-1 py-0.5 text-sm font-semibold outline-none transition focus:border-white/15 focus:bg-white/5"
+            />
+            <span className="flex items-center gap-1 px-1 text-[9px] text-white/45">
+              <Check className="size-2.5 text-[#2FB8B0]" aria-hidden="true" /> {saveStatus}
+            </span>
+          </div>
+        </div>
+        <div className="flex items-center gap-1.5">
+          <button type="button" onClick={undo} disabled={!canUndo} title="Bekor qilish (Ctrl+Z)" aria-label="Bekor qilish" className="grid size-8 place-items-center rounded-xl border border-white/10 bg-white/5 transition hover:bg-white/10 disabled:opacity-35">
+            <Undo2 className="size-3.5" aria-hidden="true" />
+          </button>
+          <button type="button" onClick={redo} disabled={!canRedo} title="Qaytarish (Ctrl+Y)" aria-label="Qaytarish" className="grid size-8 place-items-center rounded-xl border border-white/10 bg-white/5 transition hover:bg-white/10 disabled:opacity-35">
+            <Redo2 className="size-3.5" aria-hidden="true" />
+          </button>
+          <button type="button" onClick={togglePlay} className="grid size-8 place-items-center rounded-xl border border-white/10 bg-white/5 transition hover:bg-white/10" aria-label={playing ? "To‘xtatish" : "Ko‘rish"}>
+            {playing ? <Pause className="size-3.5" aria-hidden="true" /> : <Play className="size-3.5" aria-hidden="true" />}
+          </button>
+          <button
+            type="button"
+            onClick={saveProjectToCloud}
+            disabled={cloudBusy === "save"}
+            className="hidden items-center gap-1.5 rounded-xl border border-white/10 bg-white/5 px-3 py-2 text-[11px] font-medium transition hover:bg-white/10 disabled:opacity-50 sm:inline-flex"
+          >
+            <Save className="size-3.5" aria-hidden="true" />
+            {cloudBusy === "save" ? "Saqlanmoqda…" : "Saqlash"}
+          </button>
+          <label className="flex items-center gap-1 rounded-xl border border-white/10 bg-white/5 px-2 py-1.5 text-[10px] text-white/70">
+            <span className="hidden sm:inline">Sifat</span>
+            <select
+              value={exportQuality}
+              onChange={(event) => setExportQuality(event.currentTarget.value as JustEditRenderQuality)}
+              aria-label="Eksport sifati"
+              className="bg-transparent text-[10px] font-semibold outline-none"
+            >
+              <option value="720p" className="text-black">HD 720p</option>
+              <option value="1080p" className="text-black">FHD 1080p</option>
+              <option value="2k" className="text-black">2K</option>
+            </select>
+          </label>
+          <button
+            type="button"
+            onClick={() => setExportOpen(true)}
+            className="inline-flex items-center gap-1.5 rounded-xl bg-[#2FB8B0] px-3.5 py-2 text-xs font-bold text-[#03040a] shadow-[0_8px_24px_-8px_rgba(47,184,176,0.9)] transition hover:bg-[#4fd1c9]"
+          >
+            <Download className="size-3.5" aria-hidden="true" /> Eksport
+          </button>
+        </div>
       </header>
 
-      {notice && (
-        <div
-          role="status"
-          className={cn(
-            "rounded-xl border px-3 py-2 text-xs",
-            noticeError ? "border-destructive/40 bg-destructive/10 text-destructive" : "border-[#2FB8B0]/40 bg-[#2FB8B0]/10 text-[#2FB8B0]",
-          )}
-        >
-          {notice}
+      <AnimatePresence>
+        {notice && (
+          <motion.div
+            ref={noticeRef}
+            role="status"
+            initial={{ opacity: 0, y: 14, scale: 0.96 }}
+            animate={{ opacity: 1, y: 0, scale: 1 }}
+            exit={{ opacity: 0, y: 10, scale: 0.97 }}
+            transition={{ duration: 0.2 }}
+            className={cn(
+              "pointer-events-none fixed bottom-24 left-1/2 z-[60] max-w-[92vw] -translate-x-1/2 rounded-full border px-4 py-2 text-xs shadow-2xl backdrop-blur-xl",
+              noticeError ? "border-destructive/50 bg-[#2a0d10]/90 text-red-200" : "border-[#2FB8B0]/50 bg-[#06181a]/90 text-[#8bf0e8]",
+            )}
+          >
+            {notice}
+          </motion.div>
+        )}
+      </AnimatePresence>
+      {importBusy && (
+        <div className="pointer-events-none fixed left-1/2 top-20 z-[60] -translate-x-1/2 rounded-full border border-[#2FB8B0]/40 bg-[#06181a]/90 px-4 py-2 text-[11px] text-[#8bf0e8] shadow-xl backdrop-blur-xl">
+          {importBusy}
         </div>
       )}
-      {importBusy && <p className="text-xs text-muted-foreground">{importBusy}</p>}
 
-      <div className="grid gap-4 lg:grid-cols-[minmax(0,240px)_minmax(0,1fr)_minmax(0,260px)]">
-        <aside className="rounded-2xl border border-border bg-background/45 p-2">
-          <div className="flex flex-wrap gap-1">
-            {visibleTabs.map((tab) => (
-              <button
-                key={tab.id}
-                type="button"
-                aria-pressed={sidebarTab === tab.id}
-                onClick={() => setSidebarTab(tab.id)}
-                className={cn(
-                  "rounded-md px-2 py-1.5 text-[10px] font-medium transition",
-                  sidebarTab === tab.id ? "bg-[#2FB8B0] text-[#03040a]" : "text-muted-foreground hover:bg-accent hover:text-foreground",
-                )}
-              >
-                {tab.label}
-              </button>
-            ))}
+      <div className="grid grid-cols-1 gap-3 lg:grid-cols-[minmax(0,232px)_minmax(0,1fr)_minmax(0,286px)] lg:items-start">
+        <aside className="order-2 rounded-2xl border border-white/10 bg-white/[0.04] p-2 backdrop-blur lg:order-none lg:col-start-1 lg:row-start-1">
+          <div className="flex gap-1 overflow-x-auto pb-1 lg:grid lg:grid-cols-3 lg:overflow-visible lg:pb-0">
+            {visibleTabs.map((tab) => {
+              const Icon = TAB_ICONS[tab.id];
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  aria-pressed={sidebarTab === tab.id}
+                  onClick={() => setSidebarTab(tab.id)}
+                  className={cn(
+                    "flex min-w-[58px] flex-col items-center gap-0.5 rounded-xl px-1.5 py-1.5 text-[9px] font-medium transition",
+                    sidebarTab === tab.id
+                      ? "bg-[#2FB8B0]/15 text-[#2FB8B0] ring-1 ring-[#2FB8B0]/50"
+                      : "text-white/55 hover:bg-white/5 hover:text-white",
+                  )}
+                >
+                  <Icon className="size-3.5" aria-hidden="true" />
+                  {tab.label}
+                </button>
+              );
+            })}
           </div>
           <div className="mt-2 max-h-[420px] overflow-auto pr-1 text-xs">
             {sidebarTab === "media" && (
@@ -1892,6 +2039,27 @@ export function JustEditStudio({ status }: { status: StudioStatus }) {
                 <p className="text-[10px] text-muted-foreground">
                   Audio treklar timeline’da waveform bilan ko‘rinadi; tanlangan audio qatlamning ovoz balandligi, fade va tezligini o‘ng panelda o‘zgartirasiz.
                 </p>
+                {(() => {
+                  const selectedAudio = selectedLayer?.kind === "audio" ? selectedLayer : null;
+                  const audioAsset =
+                    project.media.find((asset) => asset.kind === "audio" && (!selectedAudio || asset.id === selectedAudio.mediaId)) ??
+                    project.media.find((asset) => asset.kind === "audio");
+                  if (!audioAsset) return null;
+                  return (
+                    <AudioWaveformPreview
+                      peaks={waveformsRef.current.get(audioAsset.id) ?? []}
+                      duration={audioAsset.duration}
+                      label={audioAsset.name}
+                    />
+                  );
+                })()}
+                <button
+                  type="button"
+                  onClick={() => void exportAudioMp3()}
+                  className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-border px-2 py-1.5 text-[10px] font-medium hover:bg-accent"
+                >
+                  <Music2 className="size-3" aria-hidden="true" /> MP3 audio eksport (ffmpeg.wasm)
+                </button>
                 <div className="flex flex-col gap-1">
                   {project.media.filter((asset) => asset.kind === "audio").map((asset) => (
                     <button key={asset.id} type="button" onClick={() => addMediaAssetToTimeline(asset.id)} className="rounded-lg border border-border px-2 py-1.5 text-left text-[10px] hover:bg-accent">
@@ -2164,6 +2332,23 @@ export function JustEditStudio({ status }: { status: StudioStatus }) {
                     </button>
                   ))}
                 </div>
+                <p className="text-[10px] text-muted-foreground">Animatsiyali Lottie stikerlar (lottie-web)</p>
+                <div className="grid grid-cols-3 gap-1">
+                  {[
+                    { label: "Turquoise", color: "#2FB8B0", emoji: "✨" },
+                    { label: "Neon", color: "#EEE8D8", emoji: "⭐" },
+                    { label: "Red", color: "#FF5A4E", emoji: "🔥" },
+                  ].map((item) => (
+                    <button
+                      key={item.label}
+                      type="button"
+                      onClick={() => addSticker(item.emoji)}
+                      className="rounded-lg border border-border p-1 transition hover:bg-accent"
+                    >
+                      <LottieSticker color={item.color} label={item.label} />
+                    </button>
+                  ))}
+                </div>
                 <div className="flex flex-wrap gap-1">
                   <button type="button" onClick={() => addShape("rect")} className="rounded-md border border-border px-2 py-1 text-[10px] hover:bg-accent">Shakl</button>
                   <button type="button" onClick={addParticles} className="rounded-md border border-border px-2 py-1 text-[10px] hover:bg-accent">Zarrachalar</button>
@@ -2174,16 +2359,46 @@ export function JustEditStudio({ status }: { status: StudioStatus }) {
             {sidebarTab === "templates" && (
               <div className="flex flex-col gap-2">
                 {[
-                  { id: "tiktok-intro", label: "TikTok intro (WAIT FOR IT)" },
-                  { id: "karaoke-reels", label: "Karaoke Reels subtitr shabloni" },
-                  { id: "lower-third", label: "Lower third (ism paneli)" },
-                  { id: "neon-promo", label: "Neon promo (matn + zarrachalar)" },
+                  { id: "tiktok-intro", label: "TikTok intro (WAIT FOR IT)", scene: "WAIT FOR IT", accent: "#2FB8B0" },
+                  { id: "karaoke-reels", label: "Karaoke Reels subtitr shabloni", scene: "KARAOKE", accent: "#FF5A4E" },
+                  { id: "lower-third", label: "Lower third (ism paneli)", scene: "LOWER THIRD", accent: "#EEE8D8" },
+                  { id: "neon-promo", label: "Neon promo (matn + zarrachalar)", scene: "NEON", accent: "#2FB8B0" },
                 ].map((template) => (
-                  <button key={template.id} type="button" onClick={() => applyTemplate(template.id)} className="rounded-lg border border-border px-2 py-2 text-left text-[11px] hover:bg-accent">
+                  <button
+                    key={template.id}
+                    type="button"
+                    onMouseEnter={() => setTemplatePreviewId(template.id)}
+                    onFocus={() => setTemplatePreviewId(template.id)}
+                    onClick={() => {
+                      setTemplatePreviewId(template.id);
+                      applyTemplate(template.id);
+                    }}
+                    className="rounded-lg border border-border px-2 py-2 text-left text-[11px] hover:bg-accent"
+                  >
                     {template.label}
                   </button>
                 ))}
-                <p className="text-[10px] text-muted-foreground">Shablonlar playheaddan boshlab haqiqiy tahrirlanadigan qatlamlar qo‘shadi.</p>
+                <div className="mx-auto w-full max-w-[132px]">
+                  <LazyTemplatePreview
+                    label={
+                      [
+                        { id: "tiktok-intro", scene: "WAIT FOR IT", accent: "#2FB8B0" },
+                        { id: "karaoke-reels", scene: "KARAOKE", accent: "#FF5A4E" },
+                        { id: "lower-third", scene: "LOWER THIRD", accent: "#EEE8D8" },
+                        { id: "neon-promo", scene: "NEON", accent: "#2FB8B0" },
+                      ].find((item) => item.id === templatePreviewId)?.scene ?? "WAIT FOR IT"
+                    }
+                    accent={
+                      [
+                        { id: "tiktok-intro", accent: "#2FB8B0" },
+                        { id: "karaoke-reels", accent: "#FF5A4E" },
+                        { id: "lower-third", accent: "#EEE8D8" },
+                        { id: "neon-promo", accent: "#2FB8B0" },
+                      ].find((item) => item.id === templatePreviewId)?.accent ?? "#2FB8B0"
+                    }
+                  />
+                </div>
+                <p className="text-[10px] text-muted-foreground">Shablonlar playheaddan boshlab haqiqiy tahrirlanadigan qatlamlar qo‘shadi. Preview Remotion Player’da chiqadi.</p>
               </div>
             )}
 
@@ -2405,6 +2620,11 @@ export function JustEditStudio({ status }: { status: StudioStatus }) {
                         </div>
                       ))}
                     </div>
+                    <MotionNodeGraph project={project} selectedLayerId={selectedLayerId} onSelectLayer={setSelectedLayerId} />
+                    <PixiMotionPreview
+                      color={selectedLayer.kind === "particles" ? selectedLayer.particleColor : "#2FB8B0"}
+                      count={selectedLayer.kind === "particles" ? selectedLayer.count : 26}
+                    />
                     <h4 className="text-[10px] font-semibold">Graph Editor</h4>
                     <GraphEditor
                       keyframe={activeKeyframe}
@@ -2540,9 +2760,12 @@ export function JustEditStudio({ status }: { status: StudioStatus }) {
           </div>
         </aside>
 
-        <div className="flex min-w-0 flex-col gap-2">
-          <div className="flex flex-col items-center rounded-2xl border border-border bg-background/45 p-3">
-            <div className="relative overflow-hidden rounded-xl border border-white/10 bg-black" style={{ aspectRatio: `${previewSize.width} / ${previewSize.height}`, width: "100%", maxWidth: previewSize.width }}>
+        <div className="order-1 flex min-w-0 flex-col gap-2 lg:order-none lg:col-start-2 lg:row-start-1">
+          <div className="flex flex-col items-center gap-2 rounded-2xl border border-white/10 bg-black/45 p-2 shadow-[inset_0_1px_0_rgba(255,255,255,0.05)] sm:p-3">
+            <div
+              className="relative mx-auto overflow-hidden rounded-2xl border border-white/10 bg-black shadow-[0_20px_60px_-30px_rgba(0,0,0,1)]"
+              style={{ aspectRatio: `${previewSize.width} / ${previewSize.height}`, width: "100%", maxWidth: previewSize.width, maxHeight: "58vh" }}
+            >
               <canvas
                 ref={previewCanvasRef}
                 width={previewSize.width}
@@ -2550,24 +2773,30 @@ export function JustEditStudio({ status }: { status: StudioStatus }) {
                 className="absolute inset-0 size-full"
                 aria-label="JustEDIT preview kanvasi"
               />
+              <PreviewTransformOverlay
+                layer={selectedLayer}
+                width={previewSize.width}
+                height={previewSize.height}
+                onBegin={beginHistory}
+                onTransform={(patch) => updateSelected((layer) => ({ ...layer, transform: { ...layer.transform, ...patch } }))}
+              />
               {previewLayers.length === 0 && (
-                <p className="pointer-events-none absolute inset-0 grid place-items-center p-4 text-center text-[11px] text-white/50">
-                  Media yuklang va timeline’ga qo‘shing
+                <p className="pointer-events-none absolute inset-0 grid place-items-center p-2 text-center text-[11px] text-white/50">
+                  <span className="rounded-full border border-white/10 bg-black/60 px-4 py-1.5">Media yuklang va timeline’ga qo‘shing</span>
                 </p>
               )}
             </div>
-            <div className="mt-2 flex w-full flex-wrap items-center justify-center gap-2">
-              <button type="button" onClick={() => seekTo(playhead - 1 / project.fps)} className="rounded-lg border border-border px-2 py-1 text-xs">−1 kadr</button>
-              <button type="button" onClick={togglePlay} className="btn-primary inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold">
-                {playing ? <Pause className="size-3.5" /> : <Play className="size-3.5" />}
-                {playing ? "Pauza" : "Ijro"}
+            <div className="flex w-full items-center justify-between gap-2 rounded-xl border border-white/10 bg-white/[0.04] px-2 py-1.5">
+              <button type="button" onClick={() => seekTo(playhead - 1 / project.fps)} aria-label="1 kadr orqaga" className="grid size-8 place-items-center rounded-lg border border-white/10 bg-white/5 text-xs transition hover:bg-white/10">−1</button>
+              <button type="button" onClick={togglePlay} className="grid size-10 place-items-center rounded-full bg-[#2FB8B0] text-[#03040a] shadow-[0_8px_24px_-8px_rgba(47,184,176,0.9)] transition hover:bg-[#4fd1c9]" aria-label={playing ? "Pauza" : "Ijro"}>
+                {playing ? <Pause className="size-4" /> : <Play className="size-4 translate-x-0.5" />}
               </button>
-              <button type="button" onClick={() => seekTo(playhead + 1 / project.fps)} className="rounded-lg border border-border px-2 py-1 text-xs">+1 kadr</button>
-              <span className="font-mono text-[10px] text-muted-foreground">
-                {formatClock(playhead)} / {formatClock(duration)}
+              <button type="button" onClick={() => seekTo(playhead + 1 / project.fps)} aria-label="1 kadr oldinga" className="grid size-8 place-items-center rounded-lg border border-white/10 bg-white/5 text-xs transition hover:bg-white/10">+1</button>
+              <span className="ml-auto rounded-lg bg-black/50 px-2 py-1 font-mono text-[10px] text-white/70">
+                {formatClock(playhead)} <span className="text-white/35">/ {formatClock(duration)}</span>
               </span>
             </div>
-            <div className="mt-2 flex flex-wrap items-center justify-center gap-1">
+            <div className="mt-2 flex flex-wrap items-center justify-center gap-1 rounded-xl border border-white/10 bg-white/[0.03] px-2 py-1.5">
               {JUSTEDIT_ASPECTS.map((aspect) => (
                 <button
                   key={aspect.id}
@@ -2636,8 +2865,8 @@ export function JustEditStudio({ status }: { status: StudioStatus }) {
           {waveformVersion === -1 && <span className="sr-only">waveform</span>}
         </div>
 
-        <aside className="rounded-2xl border border-border bg-background/45 p-3 text-xs">
-          <h3 className="text-sm font-semibold">Xususiyatlar</h3>
+        <aside className="order-3 rounded-2xl border border-white/10 bg-white/[0.04] p-3 text-xs backdrop-blur lg:order-none lg:col-start-3 lg:row-start-1 lg:sticky lg:top-16 lg:max-h-[calc(100vh-6rem)] lg:overflow-auto">
+          <h3 className="flex items-center gap-1.5 text-sm font-semibold"><Sparkles className="size-3.5 text-[#2FB8B0]" aria-hidden="true" /> Xususiyatlar</h3>
           {!selectedLayer && (
             <p className="mt-2 text-[11px] text-muted-foreground">
               Timeline’dan qatlam tanlang. Qatlamni tahrirlash, transform, effekt va animatsiya sozlamalari shu yerda chiqadi.
