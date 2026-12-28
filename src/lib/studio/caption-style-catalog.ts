@@ -37,7 +37,7 @@ export type CaptionStylePreset = {
   accentColor: string;
   plateColor: string;
   fontWeight: number;
-  alignment: "left" | "center";
+  alignment: "left" | "center" | "right";
   position: "top" | "center" | "bottom";
   uppercase: boolean;
   italic: boolean;

@@ -643,8 +643,9 @@ function SongStudio({ status }: { status: StudioStatus }) {
       current.savedId = id;
       current.savedAudioPath = audioResult.value;
       if (background && backgroundResult.value && !background.savedPath) {
+        const savedPath = backgroundResult.value;
         setBackground((selected) =>
-          selected?.key === background.key ? { ...selected, savedPath: backgroundResult.value } : selected,
+          selected?.key === background.key ? { ...selected, savedPath } : selected,
         );
       }
       setLibraryName(title);
@@ -722,7 +723,7 @@ function SongStudio({ status }: { status: StudioStatus }) {
         audioResponse.blob(),
         backgroundResponse ? backgroundResponse.blob() : Promise.resolve(null),
       ]);
-      const sourceFile = new File([audioBlob], saved.sourceFileName, { type: audioBlob.type });
+      const sourceFile = new File([audioBlob], saved.sourceFileName ?? "audio", { type: audioBlob.type });
       const { decodeAudio } = await import("@/lib/studio/audio");
       const audio = await decodeAudio(sourceFile);
 

@@ -309,7 +309,9 @@ export async function saveProject(input: unknown): Promise<SavedProjectSummary> 
     const previousPaths = new Set(
       existing ? [existing.audio_path, existing.background_path].filter((path): path is string => Boolean(path)) : [],
     );
-    await cleanupProjectAssets(newPaths.filter((path): path is string => Boolean(path) && !previousPaths.has(path)));
+    await cleanupProjectAssets(
+      newPaths.filter((path): path is string => typeof path === "string" && !previousPaths.has(path)),
+    );
     throw error;
   }
 

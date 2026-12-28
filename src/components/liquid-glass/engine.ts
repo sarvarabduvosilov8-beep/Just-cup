@@ -32,7 +32,7 @@ export type GlassLens = {
    * that takes more room in one frame (a pull begins: the glass may stretch) would cast more of
    * it in that frame. With the room named, the shadow ends where it did without it.
    */
-  room?: { x: number; top: number }
+  room?: { x: number; top: number } | undefined
   /** CSS px per design unit (the shading is designed for a 120-unit-tall lens). */
   unit: number
   /** Body centre and half size. */
@@ -192,7 +192,7 @@ export type GlassLens = {
    * spill past one edge, the body's or the blob's (0–1, how much): there
    * it brightens the page's colour the same way. Without it nothing shows outside the glass.
    */
-  glow?: { x: number; y: number; r: number; amount: number; blob?: number; halo?: { around: 'body' | 'blob'; amount: number } }
+  glow?: { x: number; y: number; r: number; amount: number; blob?: number; halo?: { around: 'body' | 'blob'; amount: number } | undefined }
   /** `false`: this glass does not take the light under the pointer (see LIGHT). Every other glass does, unless that light is turned off. */
   pointerLight?: boolean
   /**
@@ -229,7 +229,7 @@ export type GlassView = {
    * The engine sets both itself for a box that scrolls beside glass that mirrors (AROUND_REST);
    * whoever changes the surroundings some other way sets `'changed'`.
    */
-  around?: 'moving' | 'changed'
+  around?: 'moving' | 'changed' | undefined
   visible: boolean
   /** Advance springs; return true while anything still moves. */
   step: (dt: number, reducedMotion: boolean) => boolean
@@ -277,7 +277,7 @@ export type GlassView = {
    * they are one body with it, so a view leaves them out of its picture of what lies behind
    * (GlassLayer does). The list is replaced only when the glass it names changes.
    */
-  near?: Element[]
+  near?: Element[] | undefined
 }
 
 export type GlassEngine = {
@@ -687,8 +687,8 @@ export const glassTempo = () => tempoNow
 export function setGlassTempo(tempo: GlassTempo) {
   tempoNow = tempo
   if (typeof document !== 'undefined') {
-    if (tempo === 'quick') document.documentElement.dataset.glassTempo = 'quick'
-    else delete document.documentElement.dataset.glassTempo
+    if (tempo === 'quick') document.documentElement.dataset['glassTempo'] = 'quick'
+    else delete document.documentElement.dataset['glassTempo']
   }
   tempoListeners.forEach((l) => l())
 }

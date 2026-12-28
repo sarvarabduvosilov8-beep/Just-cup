@@ -159,7 +159,7 @@ export type GlassLayerProps = {
    */
   droplet?: GlassDroplet
   /** Clear glass: how much of the tint covers the backdrop (0 = invisible, 1 = solid). */
-  tint?: number
+  tint?: number | undefined
   /** Clear glass: frost the backdrop with a blur of this many px, like CSS `blur()` (default 0: sharp). */
   blur?: number
   /** Clear glass: CSS selector of the ancestor whose content is refracted (default: the page). */
@@ -770,7 +770,7 @@ export function GlassLayer({
           hasDroplet = marked.length > 0
           // More than one is a row (BUD): each rests where its own element is laid out, the nearest first.
           // (Or the one that stands outside the host, over it or beside it: a row of one, let out of that end of the body.)
-          const lone = marked.length === 1 ? marked[0].dataset.glassDrop : ''
+          const lone = marked.length === 1 ? marked[0].dataset['glassDrop'] : ''
           const over = lone === 'above' || lone === 'beside'
           buds =
             marked.length > 1 || over
@@ -797,7 +797,7 @@ export function GlassLayer({
             const tc: Rgb = t ? [t[0], t[1], t[2]] : luminance > 0.5 ? [1, 1, 1] : [0, 0, 0]
             // Light or dark glass: lets the host pick a readable text colour (data-[glass-tone=…]:).
             const tone = 0.2126 * tc[0] + 0.7152 * tc[1] + 0.0722 * tc[2] > 0.5 ? 'light' : 'dark'
-            if (host.dataset.glassTone !== tone) host.dataset.glassTone = tone
+            if (host.dataset['glassTone'] !== tone) host.dataset['glassTone'] = tone
             darkGlass = tone === 'dark'
             color = [tc, tc]
             // An optional line just inside the rim.
@@ -814,14 +814,14 @@ export function GlassLayer({
             const had = 'glassReady' in host.dataset
             const transition = host.style.transition
             host.style.transition = 'none'
-            if (had) delete host.dataset.glassReady
+            if (had) delete host.dataset['glassReady']
             const st = getComputedStyle(host)
             const fill = engine.resolveColor(st.backgroundColor)
             const bw = st.borderTopStyle === 'solid' ? parseFloat(st.borderTopWidth) || 0 : 0
             const bc = engine.resolveColor(st.borderTopColor)
             const cannot = st.backgroundImage !== 'none' || (st.borderTopStyle !== 'solid' && st.borderTopStyle !== 'none')
             if (had) {
-              host.dataset.glassReady = ''
+              host.dataset['glassReady'] = ''
               void getComputedStyle(host).backgroundColor
             }
             host.style.transition = transition
@@ -842,7 +842,7 @@ export function GlassLayer({
         if (unpaintable) {
           if (ready) {
             ready = false
-            delete host.dataset.glassReady
+            delete host.dataset['glassReady']
           }
           return null
         }
@@ -1191,10 +1191,10 @@ export function GlassLayer({
       drawn: () => {
         if (ready) return
         ready = true
-        host.dataset.glassReady = ''
+        host.dataset['glassReady'] = ''
       },
       lost: () => {
-        delete host.dataset.glassReady
+        delete host.dataset['glassReady']
         view.grow = 1
       },
     }
@@ -1311,8 +1311,8 @@ export function GlassLayer({
       target.removeEventListener('pointercancel', onUp)
       target.removeEventListener('pointerenter', onEnter)
       target.removeEventListener('pointerleave', onLeave)
-      delete host.dataset.glassReady
-      delete host.dataset.glassTone
+      delete host.dataset['glassReady']
+      delete host.dataset['glassTone']
       host.style.removeProperty('--glass-bend')
       for (const b of buds) for (const name of ['--glass-drop-x', '--glass-drop-size', '--glass-drop-out']) b.el.style.removeProperty(name)
       canvas.style.scale = ''

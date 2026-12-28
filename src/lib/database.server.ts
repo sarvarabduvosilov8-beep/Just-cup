@@ -57,16 +57,18 @@ const legacyDailyUsageSchema = z.array(
   }),
 );
 
-let query: ReturnType<typeof neon> | undefined;
+type DatabaseQuery = (strings: TemplateStringsArray, ...values: unknown[]) => Promise<unknown[]>;
+
+let query: DatabaseQuery | undefined;
 let schemaReady: Promise<void> | undefined;
 let legacyMigrationReady: Promise<void> | undefined;
 
-function database() {
+function database(): DatabaseQuery {
   const connectionString = process.env["DATABASE_URL"];
   if (!connectionString) {
     throw new Error("DATABASE_URL is not set. Connect Neon Postgres to the Vercel project.");
   }
-  query ??= neon(connectionString);
+  query ??= neon(connectionString) as unknown as DatabaseQuery;
   return query;
 }
 
@@ -232,7 +234,7 @@ export async function readDailyUsageCount(visitorKey: string, day: string): Prom
     WHERE visitor_key = ${visitorKey} AND day = ${day}::date
     LIMIT 1
   `;
-  return Number(rows[0]?.count ?? 0);
+  return Number((rows[0] as { count: number | string } | undefined)?.count ?? 0);
 }
 
 export async function bumpDailyUsage(visitorKey: string, day: string): Promise<void> {

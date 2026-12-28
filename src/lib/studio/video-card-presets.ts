@@ -19,29 +19,35 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 function isVideoCard(value: unknown): boolean {
   if (!isRecord(value)) return false;
+  const enabled = value["enabled"];
+  const text = value["text"];
+  const background = value["background"];
+  const duration = value["duration"];
   return (
-    typeof value.enabled === "boolean" &&
-    typeof value.text === "string" &&
-    (value.background === "theme" || value.background === "photo") &&
-    typeof value.duration === "number" &&
-    Number.isFinite(value.duration) &&
-    value.duration >= VIDEO_CARD_DURATION_MIN &&
-    value.duration <= VIDEO_CARD_DURATION_MAX
+    typeof enabled === "boolean" &&
+    typeof text === "string" &&
+    (background === "theme" || background === "photo") &&
+    typeof duration === "number" &&
+    Number.isFinite(duration) &&
+    duration >= VIDEO_CARD_DURATION_MIN &&
+    duration <= VIDEO_CARD_DURATION_MAX
   );
 }
 
 function isVideoCards(value: unknown): value is VideoCards {
-  return isRecord(value) && isVideoCard(value.opening) && isVideoCard(value.closing);
+  return isRecord(value) && isVideoCard(value["opening"]) && isVideoCard(value["closing"]);
 }
 
 function isVideoCardPreset(value: unknown): value is VideoCardPreset {
+  if (!isRecord(value)) return false;
+  const id = value["id"];
+  const name = value["name"];
   return (
-    isRecord(value) &&
-    typeof value.id === "string" &&
-    value.id.length > 0 &&
-    typeof value.name === "string" &&
-    value.name.trim().length > 0 &&
-    isVideoCards(value.cards)
+    typeof id === "string" &&
+    id.length > 0 &&
+    typeof name === "string" &&
+    name.trim().length > 0 &&
+    isVideoCards(value["cards"])
   );
 }
 

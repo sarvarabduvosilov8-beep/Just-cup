@@ -40,6 +40,7 @@ function Admin() {
     enabled: status.isAdmin,
     staleTime: 30_000,
   });
+  const overviewData = overview.data?.ok ? overview.data.data : null;
   const refresh = async () => {
     await Promise.all([
       queryClient.invalidateQueries({ queryKey: studioStatusQuery.queryKey }),
@@ -104,25 +105,25 @@ function Admin() {
                 </div>
                 {overview.isPending ? (
                   <p className="mt-3 text-sm text-muted-foreground">Statistika yuklanmoqda…</p>
-                ) : overview.data?.ok ? (
+                ) : overviewData ? (
                   <>
                     <div className="mt-3 grid grid-cols-2 gap-2">
                       <div className="rounded-xl border border-border p-3">
                         <p className="text-xs text-muted-foreground">Jami videolar</p>
                         <p className="mt-1 text-2xl font-semibold tabular-nums">
-                          {overview.data.data.totalVideos}
+                          {overviewData.totalVideos}
                         </p>
                       </div>
                       <div className="rounded-xl border border-border p-3">
                         <p className="text-xs text-muted-foreground">Faol foydalanuvchilar</p>
                         <p className="mt-1 text-2xl font-semibold tabular-nums">
-                          {overview.data.data.activeVisitors}
+                          {overviewData.activeVisitors}
                         </p>
                       </div>
                     </div>
                     <div className="mt-4 flex h-24 items-end gap-2" aria-label="Kunlik video statistikasi">
-                      {overview.data.data.days.map((day) => {
-                        const max = Math.max(1, ...overview.data.data.days.map((item) => item.videos));
+                      {overviewData.days.map((day) => {
+                        const max = Math.max(1, ...overviewData.days.map((item) => item.videos));
                         const height = day.videos === 0 ? 4 : Math.max(8, (day.videos / max) * 88);
                         return (
                           <div key={day.day} className="flex min-w-0 flex-1 flex-col items-center gap-1">

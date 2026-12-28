@@ -41,7 +41,7 @@ export async function createMediaUploadTicket(input: {
   fileName: string;
   contentType: string;
   size: number;
-  initData?: string;
+  initData?: string | undefined;
 }): Promise<{ path: string; uploadUrl: string }> {
   const limit = input.kind === "audio" ? MAX_AUDIO_BYTES : MAX_VIDEO_BYTES;
   if (input.kind === "audio") {
@@ -445,7 +445,7 @@ async function configureTelegramBotForAdmin(): Promise<TelegramSetupResult> {
     "Content-Type": "application/json",
   };
 
-  async function call(method: string, payload: unknown): Promise<{ ok: boolean; description?: string }> {
+  async function call(method: string, payload: unknown): Promise<{ ok: boolean; description?: string | undefined }> {
     const response = await fetch(`${apiBase}/${method}`, {
       method: "POST",
       headers,
