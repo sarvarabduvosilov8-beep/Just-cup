@@ -96,6 +96,8 @@ export function evaluateEasing(
   progress: number,
 ): number {
   const t = clamp(progress, 0, 1);
+  if (t <= 0) return 0;
+  if (t >= 1) return 1;
   if (easing === "linear") return t;
   if (easing === "ease-in") return cubicBezier(0.42, 0, 1, 1)(t);
   if (easing === "ease-out") return cubicBezier(0, 0, 0.58, 1)(t);
@@ -597,7 +599,11 @@ export function trimLayerTimes(
       duration: end - start,
     } as JustEditLayer;
     if (next.kind === "video" || next.kind === "image" || next.kind === "audio") {
-      const sourceDuration = Math.max(0.05, next.sourceDuration + sourceDurationDelta);
+      const speed = Math.max(0.05, next.speed || 1);
+      const sourceDuration = Math.max(
+        0.05,
+        Math.min(next.sourceDuration + sourceDurationDelta, next.duration * speed),
+      );
       return {
         ...next,
         sourceStart: Math.max(0, next.sourceStart + sourceStartDelta),
@@ -632,7 +638,10 @@ export function splitLayerAt(
     const speed = Math.max(0.05, layer.speed || 1);
     const consumed = local * speed;
     if (layer.reversed) {
-      const secondSourceDuration = Math.max(0.05, layer.sourceDuration - consumed);
+      const secondSourceDuration = Math.max(
+        0.05,
+        Math.min(layer.sourceDuration - consumed, secondDuration * speed),
+      );
       firstLayer = {
         ...(firstLayer as JustEditVideoLayer | JustEditAudioLayer),
         sourceStart: layer.sourceStart + layer.sourceDuration - consumed,
@@ -646,12 +655,15 @@ export function splitLayerAt(
     } else {
       firstLayer = {
         ...(firstLayer as JustEditVideoLayer | JustEditAudioLayer),
-        sourceDuration: Math.max(0.05, consumed),
+        sourceDuration: Math.max(0.05, Math.min(consumed, firstDuration * speed)),
       } as JustEditLayer;
       secondLayer = {
         ...(secondLayer as JustEditVideoLayer | JustEditAudioLayer),
         sourceStart: layer.sourceStart + consumed,
-        sourceDuration: Math.max(0.05, layer.sourceDuration - consumed),
+        sourceDuration: Math.max(
+          0.05,
+          Math.min(layer.sourceDuration - consumed, secondDuration * speed),
+        ),
       } as JustEditLayer;
     }
   }
