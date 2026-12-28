@@ -507,6 +507,14 @@ describe("saved studio project library", () => {
       createProjectAssetInputSchema.safeParse({ ...common, asset: "background", kind: "image" }).success,
     ).toBe(true);
     expect(
+      createProjectAssetInputSchema.safeParse({
+        ...common,
+        contentType: "video/mp4",
+        asset: "background",
+        kind: "video",
+      }).success,
+    ).toBe(true);
+    expect(
       createProjectAssetInputSchema.safeParse({ ...common, asset: "background", kind: "audio" }).success,
     ).toBe(false);
     expect(

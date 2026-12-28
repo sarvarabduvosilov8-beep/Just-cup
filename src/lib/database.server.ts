@@ -219,19 +219,21 @@ export async function readDailyUsageSince(day: string): Promise<DailyUsageRecord
 
 
 
-export async function listStudioProjectRecords(ownerKey: string): Promise<StudioProjectRecord[]> {
+type StudioProjectListRecord = Pick<
+  StudioProjectRecord,
+  "id" | "title" | "source_file_name" | "background_file_name" | "updated_at"
+>;
+
+export async function listStudioProjectRecords(ownerKey: string): Promise<StudioProjectListRecord[]> {
   await ensureSchema();
   const rows = await database()`
-    SELECT
-      id, owner_key, title, source_file_name, audio_path, background_path,
-      background_kind, background_file_name, lines, settings,
-      created_at::text AS created_at, updated_at::text AS updated_at
+    SELECT id, title, source_file_name, background_file_name, updated_at::text AS updated_at
     FROM public.studio_projects
     WHERE owner_key = ${ownerKey}
     ORDER BY updated_at DESC
     LIMIT 100
   `;
-  return rows as unknown as StudioProjectRecord[];
+  return rows as unknown as StudioProjectListRecord[];
 }
 
 export async function getStudioProjectRecord(

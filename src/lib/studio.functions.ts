@@ -3,7 +3,7 @@ import { z } from "zod";
 import { createMediaUploadTicket, deleteTemporaryMedia, loginAdmin, logoutAdmin, readAdminOverview, readStatus, sendUploadedVideoToTelegram, setupTelegramBot, transcribeUploadedAudio } from "./studio.server";
 import {
   cleanupUncommittedProjectAssets,
-  createSavedProjectAssetTicket,
+  createSavedProjectAssetPath,
   deleteSavedProject,
   listSavedProjects,
   loadSavedProject,
@@ -119,9 +119,9 @@ export const getAdminOverview = createServerFn({ method: "GET" }).handler(async 
 
 
 
-export const createSavedProjectAssetUpload = createServerFn({ method: "POST" })
+export const createSavedProjectAssetUploadPath = createServerFn({ method: "POST" })
   .inputValidator((data: unknown) => createProjectAssetInputSchema.parse(data))
-  .handler(async ({ data }) => createSavedProjectAssetTicket(data));
+  .handler(async ({ data }) => createSavedProjectAssetPath(data));
 
 export const getSavedStudioProjects = createServerFn({ method: "POST" })
   .inputValidator((data: unknown) => z.object({ ownerToken: z.string().regex(/^[0-9a-f]{64}$/) }).parse(data))

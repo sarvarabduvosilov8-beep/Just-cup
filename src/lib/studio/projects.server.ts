@@ -1,4 +1,4 @@
-import { createProjectAssetDownloadUrl, createProjectAssetUploadUrl, removeProjectAsset } from "@/lib/media-storage.server";
+import { createProjectAssetDownloadUrl, removeProjectAsset } from "@/lib/media-storage.server";
 import {
   deleteStudioProjectRecord,
   getStudioProjectRecord,
@@ -63,14 +63,9 @@ function summaryOf(project: {
   };
 }
 
-export async function createSavedProjectAssetTicket(input: unknown): Promise<{ path: string; uploadUrl: string }> {
+function validateSavedProjectAssetInput(input: unknown) {
   const data = createProjectAssetInputSchema.parse(input);
   const isSource = data.asset === "audio";
-  const validKind = isSource
-    ? data.kind === "audio" || data.kind === "video"
-    : data.kind === "image" || data.kind === "video";
-  if (!validKind) throw new Error("Saqlanayotgan fayl turi noto‘g‘ri.");
-
   const validType = isSource
     ? data.contentType.startsWith("audio/") || data.contentType.startsWith("video/")
     : data.kind === "image"
@@ -92,20 +87,25 @@ export async function createSavedProjectAssetTicket(input: unknown): Promise<{ p
           : "Fon videosi 49 MB dan kichik bo‘lishi kerak.",
     );
   }
+  return data;
+}
 
+export async function createSavedProjectAssetPath(input: unknown): Promise<{ path: string }> {
+  const data = validateSavedProjectAssetInput(input);
   const ownerKey = await ownerKeyFor(data.ownerToken);
-  const path = `projects/${ownerKey}/${data.id}/${data.asset}-${crypto.randomUUID()}`;
-  try {
-    const uploadUrl = await createProjectAssetUploadUrl({
-      path,
-      contentType: data.contentType,
-      size: data.size,
-    });
-    return { path, uploadUrl };
-  } catch (error) {
-    console.error("[storage] saved project upload URL failed", error);
-    throw new Error("Loyiha fayli uchun Blob manzili yaratilmadi. Vercel private Blob ulanishini tekshiring.");
+  return { path: `projects/${ownerKey}/${data.id}/${data.asset}-${crypto.randomUUID()}` };
+}
+
+export async function authorizeSavedProjectAssetUpload(
+  path: string,
+  input: unknown,
+): Promise<{ contentType: string; size: number }> {
+  const data = validateSavedProjectAssetInput(input);
+  const ownerKey = await ownerKeyFor(data.ownerToken);
+  if (!isProjectAssetPath(path, ownerKey, data.id, data.asset)) {
+    throw new Error("Loyiha fayli kutubxonaga tegishli emas.");
   }
+  return { contentType: data.contentType, size: data.size };
 }
 
 export async function listSavedProjects(ownerToken: string): Promise<SavedProjectSummary[]> {

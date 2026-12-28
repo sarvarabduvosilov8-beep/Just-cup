@@ -93,7 +93,11 @@ export const createProjectAssetInputSchema = z.object({
   fileName: z.string().min(1).max(160),
   contentType: z.string().min(1).max(120),
   size: z.number().int().positive(),
-});
+}).refine(
+  ({ asset, kind }) =>
+    asset === "audio" ? kind === "audio" || kind === "video" : kind === "image" || kind === "video",
+  { message: "Asset kind does not match the project asset.", path: ["kind"] },
+);
 
 export type SavedProjectSettings = z.infer<typeof savedProjectSettingsSchema> & {
   quality: QualityId;

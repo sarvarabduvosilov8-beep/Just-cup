@@ -8,9 +8,11 @@ import {
   FolderOpen,
   ImagePlus,
   Loader2,
+  Music2,
   Pause,
   Play,
   RefreshCw,
+  Search,
   RotateCcw,
   Send,
   Trash2,
@@ -22,7 +24,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import {
   cleanupSavedStudioProjectAssets,
   createMediaUpload,
-  createSavedProjectAssetUpload,
+  createSavedProjectAssetUploadPath,
   deleteSavedStudioProject,
   deleteTempMedia,
   getSavedStudioProjects,
@@ -195,6 +197,7 @@ function lyricStyleSummary(style: LyricStyle): string {
 
 const MAX_BACKGROUND_IMAGE_BYTES = 20 * 1024 * 1024;
 const MAX_BACKGROUND_VIDEO_BYTES = 49 * 1024 * 1024;
+const MULTIPART_UPLOAD_THRESHOLD_BYTES = 16 * 1024 * 1024;
 
 const STEPS: { id: Step; label: string }[] = [
   { id: "decode", label: "Ovoz o‘qilmoqda" },
@@ -274,7 +277,7 @@ function lineText(line: CodeLine): string {
 export function Studio({ status }: { status: StudioStatus }) {
   const queryClient = useQueryClient();
   const createUploadFn = useServerFn(createMediaUpload);
-  const createSavedAssetUploadFn = useServerFn(createSavedProjectAssetUpload);
+  const requestSavedAssetPathFn = useServerFn(createSavedProjectAssetUploadPath);
   const deleteSavedProjectFn = useServerFn(deleteSavedStudioProject);
   const getSavedProjectsFn = useServerFn(getSavedStudioProjects);
   const loadSavedProjectFn = useServerFn(loadSavedStudioProject);
@@ -331,6 +334,7 @@ export function Studio({ status }: { status: StudioStatus }) {
   const [loadingSavedProjectId, setLoadingSavedProjectId] = useState<string | null>(null);
   const [deletingSavedProjectId, setDeletingSavedProjectId] = useState<string | null>(null);
   const [libraryName, setLibraryName] = useState("");
+  const [librarySearch, setLibrarySearch] = useState("");
   const [libraryError, setLibraryError] = useState<string | null>(null);
   const [libraryNotice, setLibraryNotice] = useState<string | null>(null);
   const [initData, setInitData] = useState<string | null>(null);
@@ -412,7 +416,7 @@ export function Studio({ status }: { status: StudioStatus }) {
     createdPaths: string[],
   ): Promise<string> {
     const contentType = fileContentType(file);
-    const ticket = await createSavedAssetUploadFn({
+    const ticket = await requestSavedAssetPathFn({
       data: {
         ownerToken,
         id: projectId,
@@ -424,14 +428,26 @@ export function Studio({ status }: { status: StudioStatus }) {
       },
     });
     createdPaths.push(ticket.path);
-    const response = await fetch(ticket.uploadUrl, {
-      method: "PUT",
-      headers: { "Content-Type": contentType },
-      body: file,
-    });
-    if (!response.ok) {
-      const detail = (await response.text().catch(() => "")).slice(0, 200);
-      throw new Error(`Loyiha faylini saqlab bo‘lmadi: ${detail || `HTTP ${response.status}`}`);
+    const { uploadPresigned } = await import("@vercel/blob/client");
+    try {
+      await uploadPresigned(ticket.path, file, {
+        access: "private",
+        contentType,
+        multipart: file.size >= MULTIPART_UPLOAD_THRESHOLD_BYTES,
+        handleUploadUrl: "/api/studio/project-asset-upload",
+        clientPayload: JSON.stringify({
+          ownerToken,
+          id: projectId,
+          asset,
+          kind,
+          fileName: file.name.slice(0, 160),
+          contentType,
+          size: file.size,
+        }),
+      });
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : "Yuklashda noma’lum xatolik.";
+      throw new Error(`Loyiha faylini saqlab bo‘lmadi: ${detail}`);
     }
     return ticket.path;
   }
@@ -683,6 +699,15 @@ export function Studio({ status }: { status: StudioStatus }) {
   const busy = phase.kind === "working";
   const allowed = canCreateVideo(status);
   const currentProject = project.current;
+  const normalizedLibrarySearch = librarySearch.trim().toLocaleLowerCase();
+  const filteredSavedProjects = normalizedLibrarySearch
+    ? savedProjects.filter((saved) =>
+        [saved.title, saved.sourceFileName, saved.backgroundFileName ?? ""]
+          .join(" ")
+          .toLocaleLowerCase()
+          .includes(normalizedLibrarySearch),
+      )
+    : savedProjects;
   const duration = currentProject?.audio.duration ?? 0;
   const activeLineIndex = lines.reduce(
     (active, line, index) => (line.start <= previewTime ? index : active),
@@ -1813,12 +1838,34 @@ export function Studio({ status }: { status: StudioStatus }) {
       </div>
 
       {libraryOpen && (
-        <section id="studio-project-library" className="panel rounded-2xl p-4" aria-label="Loyiha kutubxonasi">
-          <div className="flex items-center justify-between gap-3">
-            <h2 className="text-sm font-semibold">Saqlangan loyihalar</h2>
-            <span className="text-xs text-muted-foreground">{savedProjects.length} ta</span>
+        <section id="studio-project-library" className="panel rounded-2xl p-4 sm:p-5" aria-label="Loyiha kutubxonasi">
+          <div className="flex items-start justify-between gap-3">
+            <div>
+              <h2 className="text-base font-semibold">Saqlangan loyihalar</h2>
+              <p className="mt-1 text-xs text-muted-foreground">Yaqinda tahrirlangan loyiha birinchi ko‘rinadi.</p>
+            </div>
+            <span className="shrink-0 rounded-full border border-primary/30 bg-primary/10 px-2.5 py-1 text-xs font-medium">
+              {savedProjects.length} ta
+            </span>
           </div>
-          <label htmlFor="saved-project-name" className="mt-3 block text-xs text-muted-foreground">
+
+          {savedProjects.length > 0 && (
+            <div className="relative mt-4">
+              <label htmlFor="saved-project-search" className="sr-only">Loyihalarni qidirish</label>
+              <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" aria-hidden="true" />
+              <input
+                id="saved-project-search"
+                type="search"
+                value={librarySearch}
+                onChange={(event) => setLibrarySearch(event.currentTarget.value)}
+                placeholder="Nomi yoki fayl nomi bo‘yicha qidiring"
+                aria-label="Saqlangan loyihalarni qidirish"
+                className="w-full rounded-xl border border-input bg-background/55 py-2.5 pl-10 pr-3 text-sm text-foreground outline-none placeholder:text-muted-foreground focus-visible:ring-2 focus-visible:ring-ring"
+              />
+            </div>
+          )}
+
+          <label htmlFor="saved-project-name" className="mt-4 block text-xs text-muted-foreground">
             Loyiha nomi
           </label>
           <div className="mt-2 flex flex-wrap gap-2">
@@ -1844,48 +1891,86 @@ export function Studio({ status }: { status: StudioStatus }) {
           </div>
           {libraryError && <p role="alert" className="mt-3 text-sm text-destructive">{libraryError}</p>}
           {libraryNotice && <p role="status" aria-live="polite" className="mt-3 text-sm text-success">{libraryNotice}</p>}
+
           {libraryLoading ? (
-            <p className="mt-4 text-sm text-muted-foreground">Loyihalar yuklanmoqda…</p>
+            <p className="mt-4 text-sm text-muted-foreground" role="status">Loyihalar yuklanmoqda…</p>
           ) : savedProjects.length === 0 ? (
-            <p className="mt-4 text-sm text-muted-foreground">Hali saqlangan loyiha yo‘q. Qo‘shiqni yuklab, nom bering va saqlang.</p>
+            <div className="mt-4 rounded-xl border border-dashed border-border bg-background/20 px-4 py-6 text-center">
+              <FolderOpen className="mx-auto size-6 text-muted-foreground" aria-hidden="true" />
+              <p className="mt-2 text-sm font-medium">Hali saqlangan loyiha yo‘q</p>
+              <p className="mt-1 text-xs text-muted-foreground">Qo‘shiqni yuklang, nom bering va saqlang — keyin shu yerdan davom etasiz.</p>
+            </div>
+          ) : filteredSavedProjects.length === 0 ? (
+            <p className="mt-4 rounded-xl border border-border bg-background/20 px-4 py-6 text-center text-sm text-muted-foreground">
+              Bu nom yoki faylga mos loyiha topilmadi.
+            </p>
           ) : (
-            <ul className="mt-3 divide-y divide-border">
-              {savedProjects.map((saved) => (
-                <li key={saved.id} className="flex items-center gap-2 py-3 first:pt-1 last:pb-1">
-                  <button
-                    type="button"
-                    disabled={busy || librarySaving || loadingSavedProjectId !== null}
-                    onClick={() => void openSavedProject(saved.id)}
-                    className="min-w-0 flex-1 text-left disabled:cursor-wait disabled:opacity-60"
-                  >
-                    <span className="block truncate text-sm font-medium">
-                      {loadingSavedProjectId === saved.id ? "Ochilyapti…" : saved.title}
-                    </span>
-                    <span className="mt-0.5 block truncate text-xs text-muted-foreground">
-                      {saved.sourceFileName}{saved.backgroundFileName ? ` · ${saved.backgroundFileName}` : ""}
-                    </span>
-                    <span className="mt-0.5 block text-[10px] text-muted-foreground">
-                      {new Date(saved.updatedAt).toLocaleDateString("uz-UZ")}
-                    </span>
-                  </button>
-                  <GlassButton
-                    material="clear"
-                    size="sm"
-                    disabled={
-                      librarySaving || deletingSavedProjectId !== null || loadingSavedProjectId !== null
-                    }
-                    onClick={() => void deleteProjectFromLibrary(saved.id)}
-                    className="border border-white/15 bg-white/10 text-foreground"
-                  >
-                    {deletingSavedProjectId === saved.id ? (
-                      <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />
-                    ) : (
-                      <Trash2 className="size-3.5" aria-hidden="true" />
-                    )}
-                    O‘chirish
-                  </GlassButton>
-                </li>
-              ))}
+            <ul className="mt-4 grid gap-2.5" aria-label="Saqlangan loyihalar ro‘yxati">
+              {filteredSavedProjects.map((saved) => {
+                const sourceIsVideo = /\.(mp4|mov|webm|m4v)$/i.test(saved.sourceFileName);
+                const updatedDate = new Date(saved.updatedAt).toLocaleDateString("uz-UZ", {
+                  day: "numeric",
+                  month: "short",
+                  year: "numeric",
+                });
+                const projectBusy = busy || librarySaving || loadingSavedProjectId !== null;
+                const projectDeleting = librarySaving || deletingSavedProjectId !== null || loadingSavedProjectId !== null;
+                return (
+                  <li key={saved.id} className="rounded-xl border border-white/10 bg-background/25 p-3 transition-colors hover:border-white/20 sm:p-4">
+                    <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                      <div className="flex min-w-0 items-start gap-3">
+                        <span className="grid size-10 shrink-0 place-items-center rounded-xl bg-primary/10 text-primary" aria-hidden="true">
+                          {sourceIsVideo ? <Film className="size-5" /> : <Music2 className="size-5" />}
+                        </span>
+                        <div className="min-w-0 flex-1">
+                          <p className="truncate text-sm font-semibold" title={saved.title}>{saved.title}</p>
+                          <p className="mt-1 truncate text-xs text-muted-foreground" title={saved.sourceFileName}>
+                            Manba: {saved.sourceFileName}
+                          </p>
+                          {saved.backgroundFileName && (
+                            <p className="mt-0.5 truncate text-xs text-muted-foreground" title={saved.backgroundFileName}>
+                              Fon: {saved.backgroundFileName}
+                            </p>
+                          )}
+                          <time dateTime={saved.updatedAt} className="mt-1.5 block text-[11px] text-muted-foreground">
+                            Tahrirlangan: {updatedDate}
+                          </time>
+                        </div>
+                      </div>
+                      <div className="flex w-full shrink-0 gap-2 sm:w-auto">
+                        <button
+                          type="button"
+                          disabled={projectBusy}
+                          onClick={() => void openSavedProject(saved.id)}
+                          className="btn-primary inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg px-3 py-2 text-xs font-semibold disabled:cursor-wait disabled:opacity-60 sm:flex-none"
+                        >
+                          {loadingSavedProjectId === saved.id ? (
+                            <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />
+                          ) : (
+                            <FolderOpen className="size-3.5" aria-hidden="true" />
+                          )}
+                          {loadingSavedProjectId === saved.id ? "Ochilyapti…" : "Ochish"}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={projectDeleting}
+                          onClick={() => void deleteProjectFromLibrary(saved.id)}
+                          aria-label={`“${saved.title}” loyihasini o‘chirish`}
+                          title="Loyihani o‘chirish"
+                          className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg border border-border px-3 py-2 text-xs font-medium text-muted-foreground transition hover:border-destructive/50 hover:bg-destructive/10 hover:text-destructive focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50 sm:flex-none"
+                        >
+                          {deletingSavedProjectId === saved.id ? (
+                            <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />
+                          ) : (
+                            <Trash2 className="size-3.5" aria-hidden="true" />
+                          )}
+                          O‘chirish
+                        </button>
+                      </div>
+                    </div>
+                  </li>
+                );
+              })}
             </ul>
           )}
         </section>

@@ -47,11 +47,11 @@ export async function createTemporaryDownloadUrl(path: string): Promise<string> 
   return presignedUrl;
 }
 
-export async function createProjectAssetUploadUrl(input: {
+export async function createProjectAssetUploadAuthorization(input: {
   path: string;
   contentType: string;
   size: number;
-}): Promise<string> {
+}) {
   const validUntil = Date.now() + SIGNED_URL_LIFETIME_MS;
   const token = await issueSignedToken({
     pathname: input.path,
@@ -60,18 +60,17 @@ export async function createProjectAssetUploadUrl(input: {
     maximumSizeInBytes: input.size,
     validUntil,
   });
-  const { presignedUrl } = await presignUrl(token, {
-    operation: "put",
-    pathname: input.path,
-    access: "private",
-    allowedContentTypes: [input.contentType],
-    maximumSizeInBytes: input.size,
-    validUntil,
-    addRandomSuffix: false,
-    allowOverwrite: false,
-    cacheControlMaxAge: 3600,
-  });
-  return presignedUrl;
+  return {
+    token,
+    urlOptions: {
+      allowedContentTypes: [input.contentType],
+      maximumSizeInBytes: input.size,
+      validUntil,
+      addRandomSuffix: false,
+      allowOverwrite: false,
+      cacheControlMaxAge: 3600,
+    },
+  };
 }
 
 export async function createProjectAssetDownloadUrl(path: string): Promise<string> {
