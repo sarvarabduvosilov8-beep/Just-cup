@@ -6,6 +6,8 @@ import {
   Film,
   ImagePlus,
   Music2,
+  Pause,
+  Play,
   RefreshCw,
   Search,
   Trash2,
@@ -33,6 +35,7 @@ import {
 import { getLayoutDimensions, EXPORT_LAYOUTS, type ExportLayoutId } from "@/lib/studio/layouts";
 import { getQuality, QUALITY_PRESETS, type QualityId } from "@/lib/studio/quality";
 import { getRenderVideoBitrate } from "@/lib/studio/render-limits";
+import { buildTimedCaptions, getActiveTimedCaption, type TimedWord } from "@/lib/studio/timed-captions";
 import { cn } from "@/lib/utils";
 
 type TextBackground =
@@ -237,6 +240,9 @@ export function TextStudio() {
   const saveTextVideoFn = useServerFn(saveSavedStudioTextVideo);
   const cleanupAssetsFn = useServerFn(cleanupSavedStudioProjectAssets);
   const [text, setText] = useState("");
+  const [timedWords, setTimedWords] = useState<TimedWord[]>([]);
+  const [previewTime, setPreviewTime] = useState(0);
+  const [previewPlaying, setPreviewPlaying] = useState(false);
   const [background, setBackground] = useState<TextBackground | null>(null);
   const [backgroundLoading, setBackgroundLoading] = useState(false);
   const [backgroundError, setBackgroundError] = useState<string | null>(null);
@@ -258,6 +264,10 @@ export function TextStudio() {
   const backgroundInputRef = useRef<HTMLInputElement>(null);
   const soundtrackInputRef = useRef<HTMLInputElement>(null);
   const backgroundVideoRef = useRef<HTMLVideoElement>(null);
+  const previewAudioContextRef = useRef<AudioContext | null>(null);
+  const previewAudioSourceRef = useRef<AudioBufferSourceNode | null>(null);
+  const previewStartedAtRef = useRef(0);
+  const previewOffsetRef = useRef(0);
   const flowTopRef = useRef<HTMLElementTagNameMap["section"]>(null);
   const backgroundUrlRef = useRef<string | null>(null);
   const resultUrlRef = useRef<string | null>(null);
@@ -278,14 +288,39 @@ export function TextStudio() {
   const dimensions = getLayoutDimensions(getQuality(quality), layout);
   const previewTextStyle = getCaptionTextStyle(selectedStyle);
   const captionPlateStyle = getCaptionPlateStyle(selectedStyle.effect, selectedStyle);
+  const timedCaptions = buildTimedCaptions(text, timedWords, duration);
+  const activeCaption = getActiveTimedCaption(timedCaptions, previewTime);
 
   useEffect(
     () => () => {
       if (backgroundUrlRef.current) URL.revokeObjectURL(backgroundUrlRef.current);
       if (resultUrlRef.current) URL.revokeObjectURL(resultUrlRef.current);
+      const source = previewAudioSourceRef.current;
+      if (source) {
+        source.onended = null;
+        try {
+          source.stop();
+        } catch {
+          // The preview source can finish as the component unmounts.
+        }
+        source.disconnect();
+      }
+      const context = previewAudioContextRef.current;
+      if (context && context.state !== "closed") void context.close().catch(() => undefined);
     },
     [],
   );
+
+  useEffect(() => {
+    if (!previewPlaying) return;
+    const timer = window.setInterval(() => {
+      const context = previewAudioContextRef.current;
+      if (!context || !previewAudioSourceRef.current) return;
+      const nextTime = previewOffsetRef.current + context.currentTime - previewStartedAtRef.current;
+      setPreviewTime(Math.min(duration, nextTime));
+    }, 60);
+    return () => window.clearInterval(timer);
+  }, [duration, previewPlaying]);
 
   function clearResult() {
     if (resultUrlRef.current) URL.revokeObjectURL(resultUrlRef.current);
@@ -293,6 +328,61 @@ export function TextStudio() {
     setResult(null);
     setExportState({ kind: "idle" });
     setLibraryState({ kind: "idle" });
+  }
+
+  function stopAudioPreview(resetTime = false): void {
+    const context = previewAudioContextRef.current;
+    const source = previewAudioSourceRef.current;
+    let nextTime = previewOffsetRef.current;
+    if (source) {
+      if (context) nextTime += context.currentTime - previewStartedAtRef.current;
+      source.onended = null;
+      try {
+        source.stop();
+      } catch {
+        // The source can finish between a playback tick and a pause action.
+      }
+      source.disconnect();
+      previewAudioSourceRef.current = null;
+    }
+    previewOffsetRef.current = resetTime ? 0 : nextTime;
+    setPreviewTime(resetTime ? 0 : nextTime);
+    setPreviewPlaying(false);
+  }
+
+  async function toggleAudioPreview(): Promise<void> {
+    if (previewPlaying) {
+      stopAudioPreview();
+      return;
+    }
+    if (!soundtrack) return;
+
+    const clipEnd = Math.min(duration, soundtrack.audio.duration);
+    const startAt = previewTime >= clipEnd ? 0 : Math.max(0, previewTime);
+    try {
+      const context = previewAudioContextRef.current ?? new AudioContext();
+      previewAudioContextRef.current = context;
+      await context.resume();
+      const source = context.createBufferSource();
+      source.buffer = soundtrack.audio;
+      source.connect(context.destination);
+      previewOffsetRef.current = startAt;
+      previewStartedAtRef.current = context.currentTime;
+      source.onended = () => {
+        if (previewAudioSourceRef.current !== source) return;
+        source.disconnect();
+        previewAudioSourceRef.current = null;
+        previewOffsetRef.current = clipEnd;
+        setPreviewTime(clipEnd);
+        setPreviewPlaying(false);
+      };
+      source.start(0, startAt, Math.max(0.01, clipEnd - startAt));
+      previewAudioSourceRef.current = source;
+      setPreviewTime(startAt);
+      setPreviewPlaying(true);
+    } catch (error) {
+      setSoundtrackError(error instanceof Error ? error.message : "Ovozni tinglab bo‘lmadi.");
+    }
   }
 
   function goToStage(next: TextFlowStage): void {
@@ -405,7 +495,13 @@ export function TextStudio() {
         .replace(/\s+([,.;!?…])/gu, "$1")
         .trim();
       if (!transcript) throw new Error("Qo‘shiqda so‘z topilmadi.");
-      setText(transcript.slice(0, TEXT_LIMIT));
+      const visibleTranscript = transcript.slice(0, TEXT_LIMIT);
+      const visibleWordCount = visibleTranscript.split(/\s+/u).filter(Boolean).length;
+      setTimedWords(response.words.slice(0, visibleWordCount));
+      const firstWordTime = response.words[0]?.start ?? 0;
+      setPreviewTime(firstWordTime);
+      previewOffsetRef.current = firstWordTime;
+      setText(visibleTranscript);
     } catch (error) {
       setSoundtrackError(error instanceof Error ? error.message : "Qo‘shiq matnini aniqlab bo‘lmadi.");
     } finally {
@@ -427,6 +523,8 @@ export function TextStudio() {
       return;
     }
 
+    stopAudioPreview(true);
+    setTimedWords([]);
     setSoundtrackLoading(true);
     setSoundtrack(null);
     setText("");
@@ -447,6 +545,8 @@ export function TextStudio() {
 
   async function retrySoundtrackTranscription(): Promise<void> {
     if (!soundtrack || soundtrackLoading) return;
+    stopAudioPreview(true);
+    setTimedWords([]);
     setSoundtrackLoading(true);
     setText("");
     try {
@@ -457,6 +557,8 @@ export function TextStudio() {
   }
 
   function removeSoundtrack() {
+    stopAudioPreview(true);
+    setTimedWords([]);
     setSoundtrack(null);
     setSoundtrackError(null);
     setDuration((current) => Math.min(30, current));
@@ -519,6 +621,7 @@ export function TextStudio() {
       const { renderTextVideo } = await import("@/lib/studio/render");
       const blob = await renderTextVideo({
         text: text.trim(),
+        captions: timedCaptions,
         width: dimensions.width,
         height: dimensions.height,
         duration,
@@ -790,12 +893,52 @@ export function TextStudio() {
                 }}
               >
                 <span style={{ ...captionPlateStyle, maxWidth: "100%", overflowWrap: "anywhere" }}>
-                  {text.trim() || "Matningiz shu yerda ko‘rinadi"}
+                  {activeCaption?.text ?? (timedCaptions.length === 0 ? text.trim() || "Matningiz shu yerda ko‘rinadi" : "")}
                 </span>
               </p>
             </div>
             {background && <span className="absolute right-2 top-2 z-20 rounded-md bg-black/50 px-2 py-1 text-[9px] text-white/75">{background.kind === "video" ? "VIDEO FON" : "RASM FON"}</span>}
           </div>
+
+          <section className="mt-4 rounded-xl border border-border bg-background/35 p-3" aria-label="Audio bilan sinxron preview">
+            <div className="flex items-center justify-between gap-3">
+              <span className="text-xs font-semibold">Audio bilan sinxron preview</span>
+              <span className="font-mono text-[10px] text-muted-foreground">
+                {previewTime.toFixed(1)} / {Math.min(duration, soundtrack?.audio.duration ?? duration).toFixed(1)} s
+              </span>
+            </div>
+            <input
+              type="range"
+              min={0}
+              max={Math.max(0.01, Math.min(duration, soundtrack?.audio.duration ?? duration))}
+              step={0.05}
+              value={Math.min(previewTime, Math.max(0.01, Math.min(duration, soundtrack?.audio.duration ?? duration)))}
+              disabled={!soundtrack || soundtrackLoading || settingsLocked}
+              aria-label="Subtitr preview vaqtini tanlang"
+              onChange={(event) => {
+                if (previewPlaying) stopAudioPreview();
+                const nextTime = Number(event.currentTarget.value);
+                previewOffsetRef.current = nextTime;
+                setPreviewTime(nextTime);
+              }}
+              className="mt-2 w-full accent-primary"
+            />
+            <div className="mt-2 flex items-center justify-between gap-3">
+              <p className="min-w-0 truncate text-[11px] text-muted-foreground">
+                {activeCaption?.text ?? "Bu vaqtda matn ko‘rinmaydi"}
+              </p>
+              <button
+                type="button"
+                disabled={!soundtrack || soundtrackLoading || settingsLocked}
+                onClick={() => void toggleAudioPreview()}
+                className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-border px-3 py-2 text-xs font-medium transition hover:bg-accent disabled:opacity-50"
+              >
+                {previewPlaying ? <Pause className="size-3.5" aria-hidden="true" /> : <Play className="size-3.5" aria-hidden="true" />}
+                {previewPlaying ? "To‘xtatish" : "Tinglash"}
+              </button>
+            </div>
+            <p className="mt-2 text-[10px] text-muted-foreground">Preview va MP4 eksportida bir vaqtda ko‘pi bilan 4 ta so‘z chiqadi.</p>
+          </section>
 
           <div className="mt-4 grid grid-cols-2 gap-3">
             <label className="min-w-0">
@@ -830,6 +973,7 @@ export function TextStudio() {
                 value={duration}
                 aria-label="Video davomiyligi"
                 onChange={(event) => {
+                  stopAudioPreview(true);
                   clearResult();
                   setDuration(Number(event.currentTarget.value));
                 }}

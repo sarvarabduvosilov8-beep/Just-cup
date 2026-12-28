@@ -33,6 +33,7 @@ import {
 } from "./video-cards";
 import { DEFAULT_THEME, getTheme, type ThemeId } from "./themes";
 import { RENDER_AUDIO_BITRATE } from "./render-limits";
+import { getActiveTimedCaption, type TimedCaption } from "./timed-captions";
 
 export type RenderOptions = {
   audio: AudioBuffer;
@@ -55,6 +56,7 @@ export type RenderOptions = {
 
 export type TextRenderOptions = {
   text: string;
+  captions?: TimedCaption[];
   width: number;
   height: number;
   duration: number;
@@ -1238,7 +1240,14 @@ export async function renderTextVideo(options: TextRenderOptions): Promise<Blob>
         context.fillStyle = fill;
         context.fillRect(0, 0, width, height);
       }
-      drawTextCaption(context, text, time, style, textSize, position, width, height);
+      if (options.captions) {
+        const caption = getActiveTimedCaption(options.captions, time);
+        if (caption) {
+          drawTextCaption(context, caption.text, time - caption.start, style, textSize, position, width, height);
+        }
+      } else {
+        drawTextCaption(context, text, time, style, textSize, position, width, height);
+      }
       await videoSource.add(time, 1 / FPS);
       if (frame % 6 === 0) {
         onProgress(frame / frames);

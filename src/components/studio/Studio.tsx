@@ -115,6 +115,7 @@ import {
 } from "@/components/ui/dialog";
 import { GlassButton } from "@/components/liquid-glass/glass-button";
 import { cn } from "@/lib/utils";
+import { CosmicKineticStudio } from "./CosmicKineticStudio";
 import { TextStudio } from "./TextStudio";
 
 type Step = "decode" | "subtitles" | "render";
@@ -295,16 +296,17 @@ function lineText(line: CodeLine): string {
   return line.pieces.map((piece) => piece.chars.join("")).join("");
 }
 
-type StudioMode = "song" | "text";
+type StudioMode = "song" | "text" | "cosmic";
 
 export function Studio({ status }: { status: StudioStatus }) {
   const [mode, setMode] = useState<StudioMode>("song");
   return (
     <div className="flex flex-col gap-4">
-      <div role="group" aria-label="Video yaratish usuli" className="grid grid-cols-2 gap-1 rounded-xl border border-border bg-muted/45 p-1">
+      <div role="group" aria-label="Video yaratish usuli" className="grid grid-cols-3 gap-1 rounded-xl border border-border bg-muted/45 p-1">
         {([
           { id: "song", label: "Qo‘shiqdan video" },
           { id: "text", label: "Subtitrli Video" },
+          { id: "cosmic", label: "Cosmic Kinetic Lyrics" },
         ] as const).map((option) => (
           <button
             key={option.id}
@@ -312,7 +314,7 @@ export function Studio({ status }: { status: StudioStatus }) {
             aria-pressed={mode === option.id}
             onClick={() => setMode(option.id)}
             className={cn(
-              "rounded-lg px-3 py-2.5 text-sm font-semibold transition",
+              "rounded-lg px-2 py-2.5 text-xs font-semibold transition sm:px-3 sm:text-sm",
               mode === option.id ? "bg-primary text-primary-foreground" : "text-muted-foreground hover:text-foreground",
             )}
           >
@@ -325,6 +327,9 @@ export function Studio({ status }: { status: StudioStatus }) {
       </div>
       <div hidden={mode !== "text"}>
         <TextStudio />
+      </div>
+      <div hidden={mode !== "cosmic"}>
+        <CosmicKineticStudio />
       </div>
     </div>
   );
