@@ -42,7 +42,7 @@ export type GlassLens = {
   hy: number
   radius: number
   /** The radius of each corner where they differ: top left, top right, bottom right, bottom left (CSS px). Omit it and all four are `radius`. */
-  corners?: [number, number, number, number]
+  corners?: [number, number, number, number] | undefined
   /** Horizontal shift of the body (it pulls back while a droplet separates). */
   bodyX: number
   /** Separated droplet: centre x relative to the lens centre, radius, gooey bridge softness. */
