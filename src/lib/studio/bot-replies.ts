@@ -134,6 +134,7 @@ export function replyForUpdate(update: BotUpdate, appUrl: string, isAdmin = fals
     const url = new URL(appUrl);
     url.searchParams.set("tgfile", file.file_id);
     url.searchParams.set("tgname", name);
+    url.search = url.search.replace(/\+/g, "%20");
     return say("🎵 Qabul qildim! Tugmani bosing — video o‘zi yasaladi va tayyor bo‘lgach shu chatga keladi.", {
       inline_keyboard: [[open("🎬 Videoni yasash", url.toString())]],
     });

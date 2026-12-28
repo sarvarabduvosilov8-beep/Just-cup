@@ -348,6 +348,7 @@ export function Studio({ status }: { status: StudioStatus }) {
   const [loadingSavedProjectId, setLoadingSavedProjectId] = useState<string | null>(null);
   const [loadingSavedVideoId, setLoadingSavedVideoId] = useState<string | null>(null);
   const [savedVideoPreview, setSavedVideoPreview] = useState<{
+    id: string;
     title: string;
     fileName: string;
     url: string;
@@ -712,6 +713,10 @@ export function Studio({ status }: { status: StudioStatus }) {
   }
 
   async function previewSavedVideo(id: string): Promise<void> {
+    if (savedVideoPreview?.id === id) {
+      setSavedVideoPreview(null);
+      return;
+    }
     const ownerToken = libraryToken;
     if (!ownerToken || loadingSavedVideoId) return;
     setLoadingSavedVideoId(id);
@@ -720,9 +725,9 @@ export function Studio({ status }: { status: StudioStatus }) {
 
     try {
       const preview = await getSavedVideoPreviewFn({ data: { ownerToken, id } });
-      setSavedVideoPreview(preview);
+      setSavedVideoPreview({ ...preview, id });
       requestAnimationFrame(() =>
-        document.getElementById("saved-video-preview")?.scrollIntoView({ behavior: "smooth", block: "nearest" }),
+        document.getElementById(`saved-video-preview-${id}`)?.scrollIntoView({ behavior: "smooth", block: "nearest" }),
       );
     } catch (error) {
       setLibraryError(error instanceof Error ? error.message : "Videoni ochib bo‘lmadi.");
@@ -2076,34 +2081,6 @@ export function Studio({ status }: { status: StudioStatus }) {
             {libraryError && <p role="alert" className="mt-3 text-sm text-destructive">{libraryError}</p>}
             {libraryNotice && <p role="status" aria-live="polite" className="mt-3 text-sm text-success">{libraryNotice}</p>}
 
-            {savedVideoPreview && (
-              <section id="saved-video-preview" className="mt-4 rounded-xl border border-primary/30 bg-background/30 p-3">
-                <div className="mb-2 flex items-center justify-between gap-3">
-                  <div className="min-w-0">
-                    <h3 className="truncate text-sm font-semibold">{savedVideoPreview.title}</h3>
-                    <p className="truncate text-xs text-muted-foreground">{savedVideoPreview.fileName}</p>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => setSavedVideoPreview(null)}
-                    className="shrink-0 rounded-lg border border-border px-2.5 py-1.5 text-xs font-medium text-muted-foreground hover:text-foreground"
-                  >
-                    Yopish
-                  </button>
-                </div>
-                <video
-                  src={savedVideoPreview.url}
-                  controls
-                  playsInline
-                  preload="metadata"
-                  aria-label={`${savedVideoPreview.title} videosi`}
-                  className="max-h-[48dvh] w-full rounded-lg bg-black object-contain"
-                >
-                  Videoni bu brauzerda ko‘rib bo‘lmaydi.
-                </video>
-              </section>
-            )}
-
             {libraryLoading ? (
               <p className="mt-4 text-sm text-muted-foreground" role="status">Loyihalar yuklanmoqda…</p>
             ) : savedProjects.length === 0 ? (
@@ -2148,8 +2125,9 @@ export function Studio({ status }: { status: StudioStatus }) {
                                 type="button"
                                 disabled={loadingSavedVideoId !== null}
                                 onClick={() => void previewSavedVideo(saved.id)}
-                                aria-label={`“${saved.title}” videosini ko‘rish`}
-                                title="Asl videoni ko‘rish"
+                                aria-label={`“${saved.title}” videosini ${savedVideoPreview?.id === saved.id ? "yopish" : "ko‘rish"}`}
+                                aria-expanded={savedVideoPreview?.id === saved.id}
+                                title={savedVideoPreview?.id === saved.id ? "Videoni yopish" : "Asl videoni ko‘rish"}
                                 className="inline-flex max-w-full items-center gap-1.5 truncate text-left text-sm font-semibold text-foreground hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-60"
                               >
                                 {loadingSavedVideoId === saved.id && <Loader2 className="size-3.5 shrink-0 animate-spin" aria-hidden="true" />}
@@ -2227,6 +2205,23 @@ export function Studio({ status }: { status: StudioStatus }) {
                           </button>
                         </div>
                       </div>
+                      {savedVideoPreview?.id === saved.id && (
+                        <section
+                          id={`saved-video-preview-${saved.id}`}
+                          className="mt-3 rounded-lg border border-primary/25 bg-background/30 p-2.5"
+                        >
+                          <video
+                            src={savedVideoPreview.url}
+                            controls
+                            playsInline
+                            preload="metadata"
+                            aria-label={`${savedVideoPreview.title} videosi`}
+                            className="max-h-[48dvh] w-full rounded-lg bg-black object-contain"
+                          >
+                            Videoni bu brauzerda ko‘rib bo‘lmaydi.
+                          </video>
+                        </section>
+                      )}
                     </li>
                   );
                 })}
