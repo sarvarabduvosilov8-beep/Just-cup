@@ -27,7 +27,7 @@ export type JustEditTimelineProps = {
   onDeleteSelected: () => void;
 };
 
-function WaveformMini({ peaks, layer, waveforms }: { peaks: number[]; layer: JustEditLayer; waveforms: Map<string, number[] }): null {
+function WaveformMini({ peaks, layer, waveforms }: { peaks: number[]; layer: JustEditLayer; waveforms: Map<string, number[]> }): null {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   useEffect(() => {
     const canvas = canvasRef.current;

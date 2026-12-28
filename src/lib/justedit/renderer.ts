@@ -738,57 +738,78 @@ export function drawProjectFrame(
       alpha *= Math.max(0.25, transitionProgress);
     }
 
-    ctx.save();
-    ctx.globalAlpha = alpha;
-    ctx.globalCompositeOperation = layer.blendMode ?? "source-over";
     const filter = colorFilterString(layer);
-    ctx.filter = filter;
-    const matrix = matrixInfo.matrix;
-    const withExtras: Mat = [
-      matrix[0] * extraScale,
-      matrix[1] * extraScale,
-      matrix[2] * extraScale,
-      matrix[3] * extraScale,
-      matrix[4] + extraX,
-      matrix[5] + extraY,
-    ];
-    ctx.setTransform(...matrixToArgs(withExtras));
-    if (layer.mask.shape === "rect") {
-      ctx.beginPath();
-      ctx.rect(layer.mask.x * width, layer.mask.y * height, layer.mask.width * width, layer.mask.height * height);
-      ctx.clip();
-    } else if (layer.mask.shape === "ellipse") {
-      ctx.beginPath();
-      ctx.ellipse(
-        (layer.mask.x + layer.mask.width / 2) * width,
-        (layer.mask.y + layer.mask.height / 2) * height,
-        (layer.mask.width / 2) * width,
-        (layer.mask.height / 2) * height,
-        0,
-        0,
-        Math.PI * 2,
-      );
-      ctx.clip();
-    }
-    if (clipRect) {
-      ctx.beginPath();
-      ctx.rect(clipRect.x, clipRect.y, clipRect.width, clipRect.height);
-      ctx.clip();
-    }
+    const animated = (["x", "y", "rotation", "scale"] as const).some(
+      (prop) => (layer.keyframes[prop]?.length ?? 0) > 0,
+    );
+    const sampleList: { local: number; weight: number }[] =
+      layer.motionBlur && animated
+        ? [
+            { local: Math.max(0, localTime - 0.04), weight: 0.45 },
+            { local: Math.max(0, localTime - 0.02), weight: 0.45 },
+            { local: localTime, weight: 0.6 },
+          ]
+        : [{ local: localTime, weight: 1 }];
 
     const glow = layer.effects.find((effect) => effect.id === "glow");
     const hasPixelFilter = filter !== "none";
-    if (glow) {
+
+    const drawBuffer = (sourceMatrix: Mat, sampleAlpha: number) => {
       ctx.save();
-      ctx.globalCompositeOperation = "screen";
-      ctx.filter = `${hasPixelFilter && filter !== "none" ? `${filter} ` : ""}blur(${Math.max(1, glow.intensity * pixelScale)}px)`;
-      ctx.globalAlpha = alpha * 0.65;
+      ctx.globalAlpha = sampleAlpha;
+      ctx.globalCompositeOperation = layer.blendMode ?? "source-over";
+      ctx.filter = filter;
+      const withExtras: Mat = [
+        sourceMatrix[0] * extraScale,
+        sourceMatrix[1] * extraScale,
+        sourceMatrix[2] * extraScale,
+        sourceMatrix[3] * extraScale,
+        sourceMatrix[4] + extraX,
+        sourceMatrix[5] + extraY,
+      ];
+      ctx.setTransform(...matrixToArgs(withExtras));
+      if (layer.mask.shape === "rect") {
+        ctx.beginPath();
+        ctx.rect(layer.mask.x * width, layer.mask.y * height, layer.mask.width * width, layer.mask.height * height);
+        ctx.clip();
+      } else if (layer.mask.shape === "ellipse") {
+        ctx.beginPath();
+        ctx.ellipse(
+          (layer.mask.x + layer.mask.width / 2) * width,
+          (layer.mask.y + layer.mask.height / 2) * height,
+          (layer.mask.width / 2) * width,
+          (layer.mask.height / 2) * height,
+          0,
+          0,
+          Math.PI * 2,
+        );
+        ctx.clip();
+      }
+      if (clipRect) {
+        ctx.beginPath();
+        ctx.rect(clipRect.x, clipRect.y, clipRect.width, clipRect.height);
+        ctx.clip();
+      }
+      if (glow) {
+        ctx.save();
+        ctx.globalCompositeOperation = "screen";
+        ctx.filter = `${hasPixelFilter && filter !== "none" ? `${filter} ` : ""}blur(${Math.max(1, glow.intensity * pixelScale)}px)`;
+        ctx.globalAlpha = sampleAlpha * 0.65;
+        ctx.drawImage(buffer, 0, 0, width, height);
+        ctx.restore();
+        ctx.filter = filter;
+      }
       ctx.drawImage(buffer, 0, 0, width, height);
       ctx.restore();
-      ctx.filter = filter;
+    };
+
+    for (const sample of sampleList) {
+      const sampleMatrix =
+        sample.local === localTime
+          ? matrixInfo.matrix
+          : computeLayerMatrix(project, layer, sample.local, width, height).matrix;
+      drawBuffer(sampleMatrix, alpha * sample.weight);
     }
-    ctx.drawImage(buffer, 0, 0, width, height);
-    ctx.restore();
   }
 }
 
