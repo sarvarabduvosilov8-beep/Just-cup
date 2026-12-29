@@ -253,7 +253,7 @@ describe("JustEDIT render settings", () => {
     expect(getRenderDimensions("9:16", "4k")).toEqual({ width: 2160, height: 3840 });
     expect(getRenderDimensions("16:9", "4k")).toEqual({ width: 3840, height: 2160 });
     expect(getRenderDimensions("1:1", "720p")).toEqual({ width: 1280, height: 1280 });
-    expect(getRenderDimensions("4:5", "1080p")).toEqual({ width: 1080, height: 1350 });
+    expect(getRenderDimensions("4:5", "1080p")).toEqual({ width: 1536, height: 1920 });
     for (const quality of JUSTEDIT_RENDER_QUALITIES) {
       for (const aspect of ["9:16", "16:9", "1:1", "4:5"] as const) {
         const size = getRenderDimensions(aspect, quality.id);

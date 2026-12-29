@@ -741,7 +741,8 @@ describe("lyric SRT export", () => {
     const srt = buildLyricSrt(lines, { audioDuration: 6 });
 
     expect(srt).toContain("00:00:01,000 --> 00:00:03,000");
-    expect(srt).toContain("Salom");
+    expect(srt).toContain("// salom.");
+    expect(srt).toContain("dunyo();");
     expect(srt).toContain("00:00:03,000 --> 00:00:06,000");
     expect(srt.endsWith("\n")).toBe(true);
   });
