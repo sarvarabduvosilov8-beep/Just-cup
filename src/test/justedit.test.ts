@@ -28,6 +28,23 @@ import {
   serializeSrt,
   serializeVtt,
 } from "@/lib/justedit/subtitles";
+import {
+  JUSTEDIT_RENDER_FORMATS,
+  JUSTEDIT_RENDER_QUALITIES,
+  getRenderBitrate,
+  getRenderDimensions,
+  getRenderFileExtension,
+  getRenderMimeType,
+  normalizeRenderFormat,
+  normalizeRenderQuality,
+} from "@/lib/justedit/render-settings";
+import {
+  JUSTEDIT_MEDIA_BYTES,
+  justEditMediaKindForType,
+  justEditMediaSizeLimit,
+  validateJustEditMedia,
+} from "@/lib/justedit/media-rules";
+import { decideRateLimit } from "@/lib/justedit/rate-limit";
 
 function videoAsset(): JustEditMediaAsset {
   return {
@@ -58,6 +75,7 @@ describe("JustEDIT timeline model", () => {
     const { project } = projectWithVideo();
     expect(project.tracks.map((track) => track.kind)).toEqual(["video", "audio", "text", "captions"]);
     expect(projectDuration(project)).toBeGreaterThanOrEqual(5);
+    expect(createEmptyProject("FPS test").fps).toBe(30);
   });
 
   it("splits a clip while keeping the source window aligned", () => {
@@ -223,5 +241,98 @@ describe("JustEDIT subtitles", () => {
     expect(refreshed.words.map((word) => word.text)).toEqual(["yangi", "matn", "shu", "yerda"]);
     expect(refreshed.words[0]?.start).toBe(1);
     expect(refreshed.words[refreshed.words.length - 1]?.end).toBeCloseTo(3, 5);
+  });
+});
+
+
+describe("JustEDIT render settings", () => {
+  it("offers HD, Full HD, 2K and 4K at even dimensions for every aspect", () => {
+    expect(JUSTEDIT_RENDER_QUALITIES.map((item) => item.id)).toEqual(["720p", "1080p", "2k", "4k"]);
+    expect(getRenderDimensions("9:16", "1080p")).toEqual({ width: 1080, height: 1920 });
+    expect(getRenderDimensions("9:16", "2k")).toEqual({ width: 1440, height: 2560 });
+    expect(getRenderDimensions("9:16", "4k")).toEqual({ width: 2160, height: 3840 });
+    expect(getRenderDimensions("16:9", "4k")).toEqual({ width: 3840, height: 2160 });
+    expect(getRenderDimensions("1:1", "720p")).toEqual({ width: 1280, height: 1280 });
+    expect(getRenderDimensions("4:5", "1080p")).toEqual({ width: 1080, height: 1350 });
+    for (const quality of JUSTEDIT_RENDER_QUALITIES) {
+      for (const aspect of ["9:16", "16:9", "1:1", "4:5"] as const) {
+        const size = getRenderDimensions(aspect, quality.id);
+        expect(size.width % 2).toBe(0);
+        expect(size.height % 2).toBe(0);
+      }
+    }
+  });
+
+  it("maps each quality to a bitrate and every container to a MIME type", () => {
+    expect(getRenderBitrate("720p")).toBe(3_000_000);
+    expect(getRenderBitrate("4k")).toBe(24_000_000);
+    expect(JUSTEDIT_RENDER_FORMATS.map((item) => item.id)).toEqual(["mp4", "webm"]);
+    expect(getRenderMimeType("mp4")).toBe("video/mp4");
+    expect(getRenderMimeType("webm")).toBe("video/webm");
+    expect(getRenderFileExtension("mp4")).toBe("mp4");
+    expect(getRenderFileExtension("webm")).toBe("webm");
+  });
+
+  it("falls back to safe defaults for unknown choices", () => {
+    expect(normalizeRenderQuality("8k")).toBe("1080p");
+    expect(normalizeRenderQuality("4k")).toBe("4k");
+    expect(normalizeRenderFormat("avi")).toBe("mp4");
+    expect(normalizeRenderFormat("webm")).toBe("webm");
+  });
+});
+
+
+describe("JustEDIT upload validation", () => {
+  it("accepts only known video, image and audio MIME types", () => {
+    expect(justEditMediaKindForType("video/mp4")).toBe("video");
+    expect(justEditMediaKindForType("video/webm")).toBe("video");
+    expect(justEditMediaKindForType("image/jpeg")).toBe("image");
+    expect(justEditMediaKindForType("image/webp")).toBe("image");
+    expect(justEditMediaKindForType("audio/mpeg")).toBe("audio");
+    expect(justEditMediaKindForType("audio/wav")).toBe("audio");
+    expect(justEditMediaKindForType("audio/mpeg; codecs=mp3")).toBe("audio");
+    expect(justEditMediaKindForType("application/pdf")).toBe(null);
+    expect(justEditMediaKindForType("image/svg+xml")).toBe(null);
+    expect(justEditMediaKindForType("video/../text")).toBe(null);
+  });
+
+  it("caps upload sizes per media kind", () => {
+    expect(justEditMediaSizeLimit("video/mp4")).toBe(JUSTEDIT_MEDIA_BYTES.video);
+    expect(justEditMediaSizeLimit("image/png")).toBe(25 * 1024 * 1024);
+    expect(justEditMediaSizeLimit("audio/mpeg")).toBe(100 * 1024 * 1024);
+
+    expect(validateJustEditMedia("video/mp4", 100)).toBe(null);
+    expect(validateJustEditMedia("video/mp4", JUSTEDIT_MEDIA_BYTES.video + 1)).toContain("500 MB");
+    expect(validateJustEditMedia("image/png", 26 * 1024 * 1024)).toContain("25 MB");
+    expect(validateJustEditMedia("audio/mpeg", 0)).toBe("Fayl hajmi noto‘g‘ri.");
+    expect(validateJustEditMedia("application/zip", 100)).toContain("MP4");
+  });
+});
+
+describe("JustEDIT rate limiting", () => {
+  it("allows requests up to the limit inside the window", () => {
+    const now = 1_000_000;
+    let timestamps: number[] = [];
+    for (let index = 0; index < 3; index++) {
+      const decision = decideRateLimit(timestamps, now + index * 1000, 3, 60_000);
+      expect(decision.allowed).toBe(true);
+      timestamps = decision.kept;
+    }
+    expect(timestamps).toHaveLength(3);
+  });
+
+  it("rejects the next request and reports when to retry", () => {
+    const timestamps = [1000, 2000, 3000];
+    const decision = decideRateLimit(timestamps, 4000, 3, 10_000);
+    expect(decision.allowed).toBe(false);
+    expect(decision.remaining).toBe(0);
+    expect(decision.retryAfterMs).toBe(7000);
+  });
+
+  it("forgets timestamps older than the sliding window", () => {
+    const decision = decideRateLimit([1000, 2000], 20_000, 2, 10_000);
+    expect(decision.allowed).toBe(true);
+    expect(decision.kept).toEqual([20_000]);
+    expect(decision.remaining).toBe(1);
   });
 });

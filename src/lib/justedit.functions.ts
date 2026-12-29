@@ -36,6 +36,7 @@ export const createJustEditUploadPathFn = createServerFn({ method: "POST" })
         fileName: z.string().min(1).max(160),
         contentType: z.string().min(1).max(120),
         size: z.number().int().positive(),
+        initData: z.string().max(4000).optional(),
       })
       .parse(data),
   )
@@ -87,7 +88,11 @@ export const cleanupJustEditMediaFn = createServerFn({ method: "POST" })
   .handler(async ({ data }) => cleanupJustEditMedia(data));
 
 export const createJustEditExportPathFn = createServerFn({ method: "POST" })
-  .inputValidator((data: unknown) => z.object({ ownerToken: ownerTokenSchema }).parse(data))
+  .inputValidator((data: unknown) =>
+    z
+      .object({ ownerToken: ownerTokenSchema, format: z.enum(["mp4", "webm"]).optional() })
+      .parse(data),
+  )
   .handler(async ({ data }) => createJustEditExportPath(data));
 
 export const recordJustEditExportFn = createServerFn({ method: "POST" })

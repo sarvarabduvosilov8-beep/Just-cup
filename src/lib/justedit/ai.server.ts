@@ -16,6 +16,7 @@ import {
   saveJustEditProject,
 } from "./storage.server";
 import { createEmptyProject, parseProject, serializeProject } from "./timeline";
+import { enforceJustEditRateLimit } from "./rate-limit.server";
 
 const AUDIT_PATH = "justedit/audit.json";
 const MAX_AUDIT_ENTRIES = 200;
@@ -431,6 +432,7 @@ export async function runJustEditAssistant(input: unknown): Promise<JustEditAssi
       confirmed: z.boolean().optional(),
     })
     .parse(input);
+  await enforceJustEditRateLimit("ai-assistant", data.ownerToken);
 
   const messages: AiMessage[] = [
     { role: "system", content: ASSISTANT_SYSTEM_PROMPT },
@@ -523,6 +525,7 @@ export async function confirmJustEditAdminTool(input: unknown): Promise<{
       ownerToken: z.string().regex(/^[0-9a-f]{64}$/).optional(),
     })
     .parse(input);
+  await enforceJustEditRateLimit("ai-assistant", data.ownerToken);
   const outcome = await executeAdminTool(data.name, data.args, {
     ownerToken: data.ownerToken ?? null,
     confirmed: true,
@@ -651,6 +654,7 @@ export async function generateJustEditPlan(input: unknown): Promise<{
       captionsText: z.string().max(4000).optional(),
     })
     .parse(input);
+  await enforceJustEditRateLimit("ai-plan");
 
   const context = {
     duration: data.duration,

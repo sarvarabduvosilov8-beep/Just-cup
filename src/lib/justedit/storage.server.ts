@@ -14,6 +14,8 @@ import {
   type JustEditSavedProjectSummary,
 } from "./schema";
 import { normalizeProject, parseProject, serializeProject, summarizeProject } from "./timeline";
+import { enforceJustEditRateLimit } from "./rate-limit.server";
+import { validateJustEditMedia } from "./media-rules";
 
 const ownerTokenSchema = z.string().regex(/^[0-9a-f]{64}$/);
 const projectIdSchema = z.string().regex(/^[a-zA-Z0-9-]{8,80}$/);
@@ -97,6 +99,27 @@ async function writeIndex(ownerKey: string, index: JustEditIndex): Promise<void>
   await writeBlobJson(indexPath(ownerKey), index);
 }
 
+/**
+ * When a request comes from the Telegram Mini App, its launch data is verified with
+ * the bot's public key before any upload slot is handed out. Plain browser requests
+ * have no launch data and keep using the anonymous project owner token.
+ */
+async function verifyTelegramMiniApp(initData?: string): Promise<void> {
+  if (!initData) return;
+  const token = process.env["TELEGRAM_BOT_TOKEN"];
+  if (!token) throw new Error("Telegram Mini App tekshiruvi uchun bot tokeni sozlanmagan.");
+  const response = await fetch(`https://api.telegram.org/bot${token}/getMe`, {
+    headers: { "User-Agent": "JustCup/1.0" },
+  });
+  if (!response.ok) throw new Error("Telegram botni tasdiqlab bo‘lmadi.");
+  const me = z.object({ result: z.object({ id: z.number() }) }).safeParse(await response.json());
+  if (!me.success) throw new Error("Telegram bot javobi noto‘g‘ri.");
+  const { verifyInitData } = await import("@/lib/studio/telegram-init-data");
+  if ((await verifyInitData(initData, me.data.result.id)) === null) {
+    throw new Error("Telegram Mini App sessiyasi tasdiqlanmadi.");
+  }
+}
+
 export async function createJustEditUploadPath(input: unknown): Promise<{ path: string }> {
   const data = z
     .object({
@@ -104,11 +127,13 @@ export async function createJustEditUploadPath(input: unknown): Promise<{ path: 
       fileName: z.string().min(1).max(160),
       contentType: z.string().min(1).max(120),
       size: z.number().int().min(1).max(JUSTEDIT_MAX_MEDIA_BYTES),
+      initData: z.string().max(4000).optional(),
     })
     .parse(input);
-  if (!/^(video|image|audio)\//.test(data.contentType)) {
-    throw new Error("Faqat video, rasm yoki audio fayl yuklash mumkin.");
-  }
+  const problem = validateJustEditMedia(data.contentType, data.size);
+  if (problem) throw new Error(problem);
+  await verifyTelegramMiniApp(data.initData);
+  await enforceJustEditRateLimit("upload-path", data.ownerToken);
   const ownerKey = await ownerKeyFor(data.ownerToken);
   const assetId = crypto.randomUUID();
   return { path: `justedit/${ownerKey}/media/${assetId}-${crypto.randomUUID()}` };
@@ -132,9 +157,8 @@ export async function authorizeJustEditUpload(
   if (!pathname.startsWith(`justedit/${ownerKey}/`)) {
     throw new Error("Fayl boshqa foydalanuvchiga tegishli.");
   }
-  if (!/^(video|image|audio)\//.test(data.contentType)) {
-    throw new Error("Faqat video, rasm yoki audio fayl yuklash mumkin.");
-  }
+  const problem = validateJustEditMedia(data.contentType, data.size);
+  if (problem) throw new Error(problem);
   return { contentType: data.contentType, size: data.size };
 }
 
@@ -282,9 +306,16 @@ async function writeExportsIndex(ownerKey: string, index: JustEditExportIndex): 
 }
 
 export async function createJustEditExportPath(input: unknown): Promise<{ path: string }> {
-  const { ownerToken } = z.object({ ownerToken: ownerTokenSchema }).parse(input);
+  const { ownerToken, format } = z
+    .object({
+      ownerToken: ownerTokenSchema,
+      format: z.enum(["mp4", "webm"]).optional(),
+    })
+    .parse(input);
+  await enforceJustEditRateLimit("export-path", ownerToken);
   const ownerKey = await ownerKeyFor(ownerToken);
-  return { path: `justedit/${ownerKey}/exports/${crypto.randomUUID()}.mp4` };
+  const extension = format === "webm" ? "webm" : "mp4";
+  return { path: `justedit/${ownerKey}/exports/${crypto.randomUUID()}.${extension}` };
 }
 
 export async function authorizeJustEditExportUpload(
@@ -299,13 +330,18 @@ export async function authorizeJustEditExportUpload(
     })
     .parse(input);
   const ownerKey = await ownerKeyFor(data.ownerToken);
-  if (!/^justedit\/[0-9a-f]{64}\/exports\/[0-9a-f-]{36}\.mp4$/.test(pathname)) {
+  const match = /^justedit\/[0-9a-f]{64}\/exports\/[0-9a-f-]{36}\.(mp4|webm)$/.exec(pathname);
+  if (!match) {
     throw new Error("Eksport manzili noto‘g‘ri.");
   }
   if (!pathname.startsWith(`justedit/${ownerKey}/`)) {
     throw new Error("Eksport boshqa foydalanuvchiga tegishli.");
   }
-  return { contentType: "video/mp4", size: data.size };
+  const contentType = match[1] === "webm" ? "video/webm" : "video/mp4";
+  if (data.contentType && data.contentType !== contentType) {
+    throw new Error("Eksport fayl turi manzilga mos emas.");
+  }
+  return { contentType, size: data.size };
 }
 
 export async function recordJustEditExport(input: unknown): Promise<JustEditExportRecord> {
@@ -319,6 +355,7 @@ export async function recordJustEditExport(input: unknown): Promise<JustEditExpo
       projectName: z.string().max(120),
     })
     .parse(input);
+  await enforceJustEditRateLimit("export-record", data.ownerToken);
   const ownerKey = await ownerKeyFor(data.ownerToken);
   if (!isOwnerPath(data.path, ownerKey, "exports")) {
     throw new Error("Eksport boshqa foydalanuvchiga tegishli.");

@@ -4,6 +4,7 @@ import { z } from "zod";
 import { createProjectAssetDownloadUrl } from "@/lib/media-storage.server";
 import { isAdmin } from "@/lib/studio.server";
 import type { JustEditMediaAsset } from "./schema";
+import { enforceJustEditRateLimit } from "./rate-limit.server";
 
 const MAX_GENERATED_VIDEO_BYTES = 400 * 1024 * 1024;
 
@@ -76,6 +77,7 @@ export async function startJustEditVideoGeneration(input: unknown): Promise<{ jo
       referenceImagePath: z.string().max(400).optional(),
     })
     .parse(input);
+  await enforceJustEditRateLimit("video-generation", data.ownerToken);
 
   const imageUrl = data.referenceImagePath
     ? await referenceImageUrl(data.ownerToken, data.referenceImagePath)

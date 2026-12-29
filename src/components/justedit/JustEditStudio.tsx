@@ -50,6 +50,7 @@ import {
   justEditAiConfirmToolFn,
 } from "@/lib/justedit.functions";
 import { createMediaUpload, deleteTempMedia, transcribeAudio } from "@/lib/studio.functions";
+import { telegramInitData } from "@/lib/studio/telegram";
 import type { StudioStatus } from "@/lib/studio/limits";
 import {
   JUSTEDIT_ASPECTS,
@@ -141,6 +142,11 @@ import {
   serializeVtt,
 } from "@/lib/justedit/subtitles";
 import type { JustEditRenderQuality } from "@/lib/justedit/export";
+import {
+  JUSTEDIT_RENDER_FORMATS,
+  getRenderFileExtension,
+  type JustEditRenderFormat,
+} from "@/lib/justedit/render-settings";
 import { AudioWaveformPreview } from "./AudioWaveformPreview";
 import { JustEditTimeline } from "./JustEditTimeline";
 import { LazyTemplatePreview } from "./LazyTemplatePreview";
@@ -351,6 +357,7 @@ export function JustEditStudio({ status }: { status: StudioStatus }) {
   const [recoveryProject, setRecoveryProject] = useState<JustEditProject | null>(null);
   const [exportOpen, setExportOpen] = useState(false);
   const [exportQuality, setExportQuality] = useState<JustEditRenderQuality>("1080p");
+  const [exportFormat, setExportFormat] = useState<JustEditRenderFormat>("mp4");
   const [exportState, setExportState] = useState<ExportState>({ kind: "idle" });
   const [importBusy, setImportBusy] = useState<string | null>(null);
   const [mediaVersion, setMediaVersion] = useState(0);
@@ -781,8 +788,15 @@ export function JustEditStudio({ status }: { status: StudioStatus }) {
     async (assetId: string, file: File, contentType: string) => {
       try {
         const ownerToken = getOwnerToken();
+        const launchData = telegramInitData();
         const { path } = await createUploadPathFn({
-          data: { ownerToken, fileName: file.name.slice(0, 160), contentType, size: file.size },
+          data: {
+            ownerToken,
+            fileName: file.name.slice(0, 160),
+            contentType,
+            size: file.size,
+            ...(launchData ? { initData: launchData } : {}),
+          },
         });
         const { uploadPresigned } = await import("@vercel/blob/client");
         await uploadPresigned(path, file, {
@@ -1523,8 +1537,15 @@ export function JustEditStudio({ status }: { status: StudioStatus }) {
       try {
         const ownerToken = getOwnerToken();
         const contentType = file.type || "image/jpeg";
+        const launchData = telegramInitData();
         const { path } = await createUploadPathFn({
-          data: { ownerToken, fileName: file.name.slice(0, 160), contentType, size: file.size },
+          data: {
+            ownerToken,
+            fileName: file.name.slice(0, 160),
+            contentType,
+            size: file.size,
+            ...(launchData ? { initData: launchData } : {}),
+          },
         });
         const { uploadPresigned } = await import("@vercel/blob/client");
         await uploadPresigned(path, file, {
@@ -1559,6 +1580,7 @@ export function JustEditStudio({ status }: { status: StudioStatus }) {
         duration: projectDuration(projectRef.current),
         quality: exportQuality,
         fps: projectRef.current.fps,
+        format: exportFormat,
         onProgress: (progress) => setExportState({ kind: "running", progress }),
         signal: exportAbortRef.current.signal,
       });
@@ -1569,19 +1591,20 @@ export function JustEditStudio({ status }: { status: StudioStatus }) {
           .replace(/[^\p{L}\p{N}]+/gu, "-")
           .replace(/^-+|-+$/g, "")
           .slice(0, 40) || "justedit";
-      const fileName = `${base}.mp4`;
+      const fileName = `${base}.${getRenderFileExtension(exportFormat)}`;
       setExportState({ kind: "done", url, fileName, sizeMb: (blob.size / (1024 * 1024)).toFixed(1) });
       void (async () => {
         try {
           const ownerToken = getOwnerToken();
-          const { path } = await createExportPathFn({ data: { ownerToken } });
+          const { path } = await createExportPathFn({ data: { ownerToken, format: exportFormat } });
           const { uploadPresigned } = await import("@vercel/blob/client");
+          const contentType = blob.type || (exportFormat === "webm" ? "video/webm" : "video/mp4");
           await uploadPresigned(path, blob, {
             access: "private",
-            contentType: "video/mp4",
+            contentType,
             multipart: blob.size >= 16 * 1024 * 1024,
             handleUploadUrl: "/api/justedit/upload",
-            clientPayload: JSON.stringify({ ownerToken, contentType: "video/mp4", size: blob.size }),
+            clientPayload: JSON.stringify({ ownerToken, contentType, size: blob.size }),
           });
           await recordExportFn({
             data: {
@@ -1605,7 +1628,7 @@ export function JustEditStudio({ status }: { status: StudioStatus }) {
       }
       setExportState({ kind: "error", message: errorText(error), detail: errorDetail(error) });
     }
-  }, [createExportPathFn, exportQuality, exportState.kind, recordExportFn, refreshCloudExports, stopPlayback]);
+  }, [createExportPathFn, exportFormat, exportQuality, exportState.kind, recordExportFn, refreshCloudExports, stopPlayback]);
 
   const cancelExport = useCallback(() => {
     exportAbortRef.current?.abort();
@@ -1908,6 +1931,7 @@ export function JustEditStudio({ status }: { status: StudioStatus }) {
               <option value="720p" className="text-black">HD 720p</option>
               <option value="1080p" className="text-black">FHD 1080p</option>
               <option value="2k" className="text-black">2K</option>
+              <option value="4k" className="text-black">4K UHD</option>
             </select>
           </label>
           <button
@@ -3100,7 +3124,7 @@ export function JustEditStudio({ status }: { status: StudioStatus }) {
         <div className="fixed inset-0 z-50 grid place-items-center bg-black/70 p-4" role="dialog" aria-modal="true" aria-label="JustEDIT eksport">
           <div className="w-full max-w-md rounded-2xl border border-border bg-background p-4 shadow-2xl">
             <div className="flex items-center justify-between">
-              <h3 className="text-sm font-semibold">MP4 eksport</h3>
+              <h3 className="text-sm font-semibold">Video eksport</h3>
               <button type="button" onClick={() => setExportOpen(false)} aria-label="Yopish" className="rounded-md border border-border p-1">
                 <X className="size-3.5" />
               </button>
@@ -3109,6 +3133,19 @@ export function JustEditStudio({ status }: { status: StudioStatus }) {
               <p>
                 Format: <strong>{project.aspect}</strong> · <strong>{project.fps} fps</strong> · {formatClock(duration)}
               </p>
+              <label className="mt-2 block text-[10px] text-muted-foreground">
+                Konteyner
+                <select
+                  value={exportFormat}
+                  onChange={(event) => setExportFormat(event.currentTarget.value as JustEditRenderFormat)}
+                  disabled={exportState.kind === "running"}
+                  className="mt-1 w-full rounded border border-border bg-background/70 px-2 py-1.5 text-xs"
+                >
+                  {JUSTEDIT_RENDER_FORMATS.map((preset) => (
+                    <option key={preset.id} value={preset.id}>{preset.label}</option>
+                  ))}
+                </select>
+              </label>
               <label className="mt-2 block text-[10px] text-muted-foreground">
                 Sifat
                 <select
@@ -3120,13 +3157,14 @@ export function JustEditStudio({ status }: { status: StudioStatus }) {
                   <option value="720p">720p — tez</option>
                   <option value="1080p">1080p — Full HD</option>
                   <option value="2k">2K — yuqori bitrate</option>
+                  <option value="4k">4K — sekin, katta fayl</option>
                 </select>
               </label>
             </div>
             {exportState.kind === "running" && (
               <div className="mt-3" aria-live="polite">
                 <div className="flex items-center justify-between text-xs">
-                  <span>MP4 yaratilmoqda…</span>
+                  <span>Video yaratilmoqda…</span>
                   <span className="font-mono text-muted-foreground">{Math.round(exportState.progress * 100)}%</span>
                 </div>
                 <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-muted" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(exportState.progress * 100)}>
@@ -3145,7 +3183,7 @@ export function JustEditStudio({ status }: { status: StudioStatus }) {
                 <video src={exportState.url} controls playsInline className="mx-auto max-h-64 rounded-lg bg-black" />
                 <p className="mt-2 text-center text-[10px] text-muted-foreground">{exportState.fileName} · {exportState.sizeMb} MB</p>
                 <a href={exportState.url} download={exportState.fileName} className="btn-primary mt-2 flex w-full items-center justify-center gap-2 rounded-lg px-3 py-2.5 text-xs font-semibold">
-                  <Download className="size-3.5" /> MP4 yuklab olish
+                  <Download className="size-3.5" /> Yuklab olish
                 </a>
                 <p className="mt-1 text-center text-[9px] text-muted-foreground">Eksport Vercel Blob’ga ham saqlanmoqda (Loyihalar → eksportlar).</p>
               </div>

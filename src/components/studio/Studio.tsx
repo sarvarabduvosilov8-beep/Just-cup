@@ -11,12 +11,14 @@ import {
   Music2,
   Pause,
   Play,
+  Redo2,
   RefreshCw,
   Search,
   RotateCcw,
   Send,
   Trash2,
   TriangleAlert,
+  Undo2,
   UploadCloud,
 } from "lucide-react";
 import type { ReactNode } from "react";
@@ -48,16 +50,14 @@ import {
 import { canCreateVideo, type StudioStatus } from "@/lib/studio/limits";
 import {
   AUDIO_FADE_DURATION_MAX,
-  DEFAULT_AUDIO_FADE_DURATION,
   getSongFadeGain,
 } from "@/lib/studio/audio-fades";
 import {
-  DEFAULT_EXPORT_LAYOUT,
   EXPORT_LAYOUTS,
   getLayoutDimensions,
   type ExportLayoutId,
 } from "@/lib/studio/layouts";
-import { DEFAULT_QUALITY, QUALITY_PRESETS, getQuality, type QualityId } from "@/lib/studio/quality";
+import { QUALITY_PRESETS, getQuality, type QualityId } from "@/lib/studio/quality";
 import {
   getRenderVideoBitrate,
   MAX_SAVED_RENDER_VIDEO_BYTES,
@@ -82,8 +82,6 @@ import {
 import {
   areVideoCardsEqual,
   copyVideoCards,
-  DEFAULT_VIDEO_CARD_TRANSITION,
-  DEFAULT_VIDEO_CARDS,
   getVideoSequenceDuration,
   getVideoSequenceFadeOpacity,
   getVideoSequencePosition,
@@ -105,7 +103,24 @@ import {
   writeVideoCardPresets,
   type VideoCardPreset,
 } from "@/lib/studio/video-card-presets";
-import { DEFAULT_THEME, getTheme, VIDEO_THEMES, type ThemeId } from "@/lib/studio/themes";
+import {
+  clearExportSettings,
+  defaultExportSettings,
+  readExportSettings,
+  writeExportSettings,
+  type RememberedExportSettings,
+} from "@/lib/studio/export-settings";
+import { buildLyricSrt } from "@/lib/studio/lyric-srt";
+import {
+  canRedoTiming,
+  canUndoTiming,
+  createTimingHistory,
+  pushTimingHistory,
+  redoLyricTiming,
+  undoLyricTiming,
+  type TimingHistory,
+} from "@/lib/studio/timing-history";
+import { getTheme, VIDEO_THEMES, type ThemeId } from "@/lib/studio/themes";
 import {
   Dialog,
   DialogContent,
@@ -282,6 +297,27 @@ function safeDownloadName(name: string): string {
   return cleaned || "justcup-audio";
 }
 
+/** Reads the remembered export choices, falling back to defaults during SSR or blocked storage. */
+function loadRememberedExportSettings(): RememberedExportSettings {
+  if (typeof window === "undefined") return defaultExportSettings();
+  try {
+    return readExportSettings(window.localStorage);
+  } catch {
+    return defaultExportSettings();
+  }
+}
+
+function downloadTextFile(content: string, fileName: string, type: string): void {
+  const url = URL.createObjectURL(new Blob([content], { type }));
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = fileName;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 30000);
+}
+
 function formatTime(seconds: number): string {
   const centiseconds = Math.floor(Math.max(0, seconds) * 100);
   const minutes = Math.floor(centiseconds / 6000);
@@ -354,15 +390,16 @@ function SongStudio({ status }: { status: StudioStatus }) {
   const transcribe = useMutation({
     mutationFn: (data: { path: string; language: TranscriptionLanguage }) => transcribeFn({ data }),
   });
-  const [quality, setQuality] = useState<QualityId>(DEFAULT_QUALITY);
-  const [layout, setLayout] = useState<ExportLayoutId>(DEFAULT_EXPORT_LAYOUT);
-  const [audioFadeInDuration, setAudioFadeInDuration] = useState(DEFAULT_AUDIO_FADE_DURATION);
-  const [audioFadeOutDuration, setAudioFadeOutDuration] = useState(DEFAULT_AUDIO_FADE_DURATION);
-  const [theme, setTheme] = useState<ThemeId>(DEFAULT_THEME);
-  const [lyricStyle, setLyricStyle] = useState<LyricStyle>(DEFAULT_LYRIC_STYLE);
-  const [videoCards, setVideoCards] = useState<VideoCards>(DEFAULT_VIDEO_CARDS);
+  const [initialSettings] = useState<RememberedExportSettings>(() => loadRememberedExportSettings());
+  const [quality, setQuality] = useState<QualityId>(initialSettings.quality);
+  const [layout, setLayout] = useState<ExportLayoutId>(initialSettings.layout);
+  const [audioFadeInDuration, setAudioFadeInDuration] = useState(initialSettings.audioFadeInDuration);
+  const [audioFadeOutDuration, setAudioFadeOutDuration] = useState(initialSettings.audioFadeOutDuration);
+  const [theme, setTheme] = useState<ThemeId>(initialSettings.theme);
+  const [lyricStyle, setLyricStyle] = useState<LyricStyle>(initialSettings.lyricStyle);
+  const [videoCards, setVideoCards] = useState<VideoCards>(initialSettings.videoCards);
   const [videoTransition, setVideoTransition] = useState<VideoCardTransition>(
-    DEFAULT_VIDEO_CARD_TRANSITION,
+    initialSettings.videoTransition,
   );
   const [videoCardPresets, setVideoCardPresets] = useState<VideoCardPreset[]>([]);
   const [videoCardPresetName, setVideoCardPresetName] = useState("");
@@ -391,6 +428,7 @@ function SongStudio({ status }: { status: StudioStatus }) {
   const backgroundVideoRef = useRef<HTMLVideoElement>(null);
   const backgroundUrlRef = useRef<string | null>(null);
   const sequencePreviewTimeRef = useRef(0);
+  const [timingHistory, setTimingHistory] = useState<TimingHistory>(() => createTimingHistory());
   const [background, setBackground] = useState<BackgroundSelection | null>(null);
   const [backgroundLoading, setBackgroundLoading] = useState(false);
   const [backgroundError, setBackgroundError] = useState<string | null>(null);
@@ -442,6 +480,33 @@ function SongStudio({ status }: { status: StudioStatus }) {
       setVideoCardPresetMessage("Saqlangan presetlarni brauzer xotirasidan o‘qib bo‘lmadi.");
     }
   }, []);
+
+  // Persist export choices; uploaded media and Telegram credentials are never stored here.
+  useEffect(() => {
+    try {
+      writeExportSettings(window.localStorage, {
+        quality,
+        layout,
+        theme,
+        lyricStyle,
+        videoCards,
+        videoTransition,
+        audioFadeInDuration,
+        audioFadeOutDuration,
+      });
+    } catch {
+      // Private browsing can block storage; the current session still keeps the choices.
+    }
+  }, [
+    audioFadeInDuration,
+    audioFadeOutDuration,
+    layout,
+    lyricStyle,
+    quality,
+    theme,
+    videoCards,
+    videoTransition,
+  ]);
 
   useEffect(() => {
     try {
@@ -755,6 +820,7 @@ function SongStudio({ status }: { status: StudioStatus }) {
       setFileName(saved.sourceFileName);
       setLibraryName(saved.title);
       setLines(loadedLines);
+      setTimingHistory(createTimingHistory());
       setLineTextDrafts({});
       setQuality(saved.settings.quality);
       setLayout(saved.settings.layout);
@@ -1290,6 +1356,35 @@ function SongStudio({ status }: { status: StudioStatus }) {
               {previewText || "…"}
             </p>
           </div>
+          <div className="mt-3 flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              disabled={busy || !canUndoTiming(timingHistory)}
+              aria-label="Vaqt o‘zgarishini orqaga qaytarish"
+              onClick={undoTimingEdit}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-border px-2.5 py-1.5 text-xs font-medium text-muted-foreground transition hover:text-foreground disabled:cursor-not-allowed disabled:opacity-40"
+            >
+              <Undo2 className="size-3.5" aria-hidden="true" /> Orqaga
+            </button>
+            <button
+              type="button"
+              disabled={busy || !canRedoTiming(timingHistory)}
+              aria-label="Vaqt o‘zgarishini oldinga qaytarish"
+              onClick={redoTimingEdit}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-border px-2.5 py-1.5 text-xs font-medium text-muted-foreground transition hover:text-foreground disabled:cursor-not-allowed disabled:opacity-40"
+            >
+              <Redo2 className="size-3.5" aria-hidden="true" /> Oldinga
+            </button>
+            <button
+              type="button"
+              disabled={busy || lines.length === 0}
+              aria-label="Subtitrlarni SRT fayl sifatida yuklab olish"
+              onClick={downloadLyricSrt}
+              className="ml-auto inline-flex items-center gap-1.5 rounded-lg border border-border px-2.5 py-1.5 text-xs font-medium text-muted-foreground transition hover:text-foreground disabled:cursor-not-allowed disabled:opacity-40"
+            >
+              <Download className="size-3.5" aria-hidden="true" /> SRT
+            </button>
+          </div>
           <p className="mt-3 text-xs text-muted-foreground">
             Whisper matnini shu yerda tuzating va satr boshlanishini audio bilan tekshirib suring.
           </p>
@@ -1809,11 +1904,66 @@ function SongStudio({ status }: { status: StudioStatus }) {
     const minimum = current.lines[index - 1]?.start ?? 0;
     const maximum = current.lines[index + 1]?.start ?? current.audio.duration;
     const start = Math.min(maximum, Math.max(minimum, requestedStart));
+    if (Math.abs(start - line.start) < 0.001) return;
+    setTimingHistory((history) => pushTimingHistory(history, current.lines));
     const nextLines = current.lines.map((item, lineIndex) =>
       lineIndex === index ? shiftCodeLineStart(item, start) : item,
     );
     current.lines = nextLines;
+    setLineTextDrafts({});
     setLines(nextLines);
+  }
+
+  function undoTimingEdit() {
+    const current = project.current;
+    if (!current) return;
+    const result = undoLyricTiming(timingHistory, current.lines);
+    if (!result) return;
+    current.lines = result.lines;
+    setTimingHistory(result.history);
+    setLineTextDrafts({});
+    setLines(result.lines);
+  }
+
+  function redoTimingEdit() {
+    const current = project.current;
+    if (!current) return;
+    const result = redoLyricTiming(timingHistory, current.lines);
+    if (!result) return;
+    current.lines = result.lines;
+    setTimingHistory(result.history);
+    setLineTextDrafts({});
+    setLines(result.lines);
+  }
+
+  function downloadLyricSrt() {
+    const current = project.current;
+    if (!current) return;
+    const srt = buildLyricSrt(current.lines, {
+      openingOffset: videoCards.opening.enabled ? videoCards.opening.duration : 0,
+      audioDuration: current.audio.duration,
+    });
+    if (!srt) return;
+    downloadTextFile(srt, `${safeDownloadName(current.title)}.srt`, "application/x-subrip;charset=utf-8");
+  }
+
+  function resetExportSettings() {
+    const defaults = defaultExportSettings();
+    changeSetting(() => {
+      setQuality(defaults.quality);
+      setLayout(defaults.layout);
+      setTheme(defaults.theme);
+      setLyricStyle({ ...defaults.lyricStyle });
+      setVideoCards(copyVideoCards(defaults.videoCards));
+      setVideoTransition(defaults.videoTransition);
+      setAudioFadeInDuration(defaults.audioFadeInDuration);
+      setAudioFadeOutDuration(defaults.audioFadeOutDuration);
+    });
+    try {
+      clearExportSettings(window.localStorage);
+    } catch {
+      // Storage can be unavailable; the visible controls are already reset.
+    }
   }
 
   function updateLineText(index: number, text: string) {
@@ -1873,6 +2023,7 @@ function SongStudio({ status }: { status: StudioStatus }) {
     setResult(null);
     setOpenSection(null);
     setLines([]);
+    setTimingHistory(createTimingHistory());
     setLineTextDrafts({});
     setPreviewTime(0);
     setSequencePreviewPlaying(false);
@@ -2824,6 +2975,20 @@ function SongStudio({ status }: { status: StudioStatus }) {
                     <span className="font-medium text-foreground">{previewTheme.name}</span> · 20 ta tema
                   </p>
                 </fieldset>
+
+                <div className="flex items-center justify-between gap-2 border-t border-border pt-3">
+                  <p className="min-w-0 text-[11px] text-muted-foreground">
+                    Tanlovlar brauzerda eslab qolinadi.
+                  </p>
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={resetExportSettings}
+                    className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-border px-2.5 py-1.5 text-xs font-medium text-muted-foreground transition hover:text-foreground disabled:cursor-not-allowed disabled:opacity-40"
+                  >
+                    <RotateCcw className="size-3.5" aria-hidden="true" /> Tiklash
+                  </button>
+                </div>
               </div>
             </section>
 

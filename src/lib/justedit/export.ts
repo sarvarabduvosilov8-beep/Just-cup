@@ -5,21 +5,39 @@ import {
   CanvasSource,
   Mp4OutputFormat,
   Output,
+  WebMOutputFormat,
   getFirstEncodableAudioCodec,
   getFirstEncodableVideoCodec,
 } from "mediabunny";
 import { StudioError } from "@/lib/studio/audio";
 import { mixProjectAudio } from "./audio";
 import {
+  getRenderBitrate,
+  getRenderDimensions,
+  getRenderMimeType,
+  normalizeRenderFormat,
+  type JustEditRenderFormat,
+  type JustEditRenderQuality,
+} from "./render-settings";
+import {
   drawProjectFrame,
   resolveLayerSourceTime,
   seekVideoFrame,
   type JustEditMediaMap,
 } from "./renderer";
-import { getAspectDimensions, type JustEditProject } from "./schema";
+import type { JustEditProject } from "./schema";
 import { RENDER_AUDIO_BITRATE } from "@/lib/studio/render-limits";
 
-export type JustEditRenderQuality = "720p" | "1080p" | "2k";
+export {
+  getRenderDimensions,
+  getRenderBitrate,
+  getRenderFileExtension,
+  getRenderMimeType,
+  JUSTEDIT_RENDER_QUALITIES,
+  JUSTEDIT_RENDER_FORMATS,
+  type JustEditRenderFormat,
+  type JustEditRenderQuality,
+} from "./render-settings";
 
 export type JustEditRenderOptions = {
   project: JustEditProject;
@@ -27,6 +45,7 @@ export type JustEditRenderOptions = {
   duration: number;
   quality: JustEditRenderQuality;
   fps: number;
+  format?: JustEditRenderFormat;
   onProgress: (fraction: number) => void;
   signal?: AbortSignal;
 };
@@ -38,28 +57,6 @@ export type JustEditRenderAdapter = {
   isAvailable: () => boolean;
   render: (options: JustEditRenderOptions) => Promise<Blob>;
 };
-
-const QUALITY_HEIGHTS: Record<JustEditRenderQuality, number> = {
-  "720p": 1280,
-  "1080p": 1920,
-  "2k": 2560,
-};
-
-export function getRenderDimensions(
-  aspect: JustEditProject["aspect"],
-  quality: JustEditRenderQuality,
-): { width: number; height: number } {
-  const base = getAspectDimensions(aspect);
-  const long = QUALITY_HEIGHTS[quality];
-  if (base.height >= base.width) {
-    const height = long;
-    const width = Math.round((height * base.width) / base.height / 2) * 2;
-    return { width, height };
-  }
-  const width = long;
-  const height = Math.round((width * base.height) / base.width / 2) * 2;
-  return { width, height };
-}
 
 async function renderWithCanvas(options: JustEditRenderOptions): Promise<Blob> {
   const { project, media, duration, quality, fps, onProgress, signal } = options;
@@ -73,9 +70,12 @@ async function renderWithCanvas(options: JustEditRenderOptions): Promise<Blob> {
   const dimensions = getRenderDimensions(project.aspect, quality);
   const width = dimensions.width;
   const height = dimensions.height;
-  const bitrate = quality === "720p" ? 3_000_000 : quality === "1080p" ? 6_000_000 : 12_000_000;
+  const bitrate = getRenderBitrate(quality);
+  const containerFormat = normalizeRenderFormat(options.format);
+  const blobType = getRenderMimeType(containerFormat);
 
-  const format = new Mp4OutputFormat({ fastStart: "in-memory" });
+  const format =
+    containerFormat === "webm" ? new WebMOutputFormat() : new Mp4OutputFormat({ fastStart: "in-memory" });
   const videoCodec = await getFirstEncodableVideoCodec(format.getSupportedVideoCodecs(), {
     width,
     height,
@@ -170,18 +170,21 @@ async function renderWithCanvas(options: JustEditRenderOptions): Promise<Blob> {
   onProgress(1);
   const buffer = output.target.buffer;
   if (!buffer) throw new StudioError("Video fayli bo‘sh chiqdi.", "BufferTarget.buffer null");
-  return new Blob([buffer], { type: "video/mp4" });
+  return new Blob([buffer], { type: blobType });
 }
 
 export const browserCanvasRenderAdapter: JustEditRenderAdapter = {
   id: "browser-webcodecs",
   label: "Brauzer WebCodecs",
-  description: "Canvas + WebCodecs orqali qurilmada tezkor MP4 eksport.",
+  description: "Canvas + WebCodecs orqali qurilmada tez MP4 yoki WebM eksport.",
   isAvailable: () => typeof VideoEncoder !== "undefined",
   render: renderWithCanvas,
 };
 
-/** Adapter registry: a Remotion or FFmpeg worker adapter can be registered here later. */
+/**
+ * Adapter registry. A Remotion composition renderer, an ffmpeg.wasm transcoder or a
+ * dedicated render worker can be registered at runtime without touching the editor.
+ */
 export const justEditRenderAdapters: JustEditRenderAdapter[] = [browserCanvasRenderAdapter];
 
 export function registerJustEditRenderAdapter(adapter: JustEditRenderAdapter): void {

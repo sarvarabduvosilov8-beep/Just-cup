@@ -4,7 +4,7 @@ import {
   DEFAULT_TEXT_STYLE,
   DEFAULT_TRANSFORM,
   JUSTEDIT_DEFAULT_DURATION,
-  JUSTEDIT_FPS_OPTIONS,
+  JUSTEDIT_DEFAULT_FPS,
   JUSTEDIT_MAX_CAPTIONS,
   JUSTEDIT_MAX_DURATION,
   JUSTEDIT_MAX_PROJECT_LAYERS,
@@ -259,7 +259,7 @@ export function createEmptyProject(name = "JustEDIT loyihasi"): JustEditProject 
     createdAt: now,
     updatedAt: now,
     aspect: "9:16",
-    fps: JUSTEDIT_FPS_OPTIONS[1],
+    fps: JUSTEDIT_DEFAULT_FPS,
     duration: JUSTEDIT_DEFAULT_DURATION,
     media: [],
     tracks: [

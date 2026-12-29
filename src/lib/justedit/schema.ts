@@ -1,5 +1,5 @@
 export const JUSTEDIT_PROJECT_VERSION = 1;
-export const JUSTEDIT_FPS_OPTIONS = [24, 30, 60] as const;
+export const JUSTEDIT_FPS_OPTIONS = [24, 25, 30, 50, 60] as const;
 export const JUSTEDIT_DEFAULT_FPS = 30;
 export const JUSTEDIT_DEFAULT_DURATION = 10;
 export const JUSTEDIT_MAX_DURATION = 3600;
@@ -503,8 +503,8 @@ export type JustEditRenderSettings = {
   width: number;
   height: number;
   fps: number;
-  quality: "720p" | "1080p" | "2k";
-  format: "mp4";
+  quality: "720p" | "1080p" | "2k" | "4k";
+  format: "mp4" | "webm";
 };
 
 export type JustEditEditAction =

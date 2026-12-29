@@ -1,5 +1,21 @@
 import { describe, expect, it } from "vitest";
 import { buildCodeLines, replaceCodeLineText, shiftCodeLineStart } from "@/lib/studio/code-lines";
+import { buildLyricSrt } from "@/lib/studio/lyric-srt";
+import {
+  canRedoTiming,
+  canUndoTiming,
+  createTimingHistory,
+  pushTimingHistory,
+  redoLyricTiming,
+  undoLyricTiming,
+} from "@/lib/studio/timing-history";
+import {
+  clearExportSettings,
+  DEFAULT_EXPORT_SETTINGS,
+  EXPORT_SETTINGS_STORAGE_KEY,
+  readExportSettings,
+  writeExportSettings,
+} from "@/lib/studio/export-settings";
 import {
   getStudioLibraryToken,
   STUDIO_LIBRARY_TOKEN_KEY,
@@ -653,5 +669,124 @@ describe("editable caption style catalog", () => {
     expect(getCaptionStylePreset("captioncat:preset:apple-music")?.name).toBe("Apple Music");
     expect(getCaptionStylePreset("remotion-captioneer:animation:word-highlight")).toBeDefined();
     expect(getCaptionStylePreset("tscaps:template:ziggy")?.name).toBe("Ziggy");
+  });
+});
+
+
+describe("remembered export settings", () => {
+  function memoryStorage(initial: Record<string, string> = {}) {
+    const values = new Map(Object.entries(initial));
+    return {
+      getItem: (key: string) => values.get(key) ?? null,
+      setItem: (key: string, value: string) => void values.set(key, value),
+      removeItem: (key: string) => void values.delete(key),
+      read: (key: string) => values.get(key) ?? null,
+      size: () => values.size,
+    };
+  }
+
+  it("round-trips export choices in browser storage", () => {
+    const storage = memoryStorage();
+    const settings = {
+      ...DEFAULT_EXPORT_SETTINGS,
+      quality: "2k" as const,
+      layout: "landscape" as const,
+      theme: "synthwave" as const,
+      lyricStyle: { ...DEFAULT_EXPORT_SETTINGS.lyricStyle, size: 120, color: "#ff0000" },
+      videoCards: {
+        opening: { enabled: true, text: "Intro", background: "photo" as const, duration: 2 },
+        closing: { enabled: false, text: "", background: "theme" as const, duration: 3 },
+      },
+      videoTransition: "fade" as const,
+      audioFadeInDuration: 2,
+      audioFadeOutDuration: 1.5,
+    };
+
+    writeExportSettings(storage, settings);
+    const restored = readExportSettings(storage);
+
+    expect(restored).toEqual(settings);
+    expect(storage.read(EXPORT_SETTINGS_STORAGE_KEY)).not.toContain("audioBase64");
+  });
+
+  it("falls back to defaults for missing, malformed or invalid storage", () => {
+    expect(readExportSettings(memoryStorage())).toEqual(DEFAULT_EXPORT_SETTINGS);
+
+    const malformed = memoryStorage({ [EXPORT_SETTINGS_STORAGE_KEY]: "{not json" });
+    expect(readExportSettings(malformed)).toEqual(DEFAULT_EXPORT_SETTINGS);
+
+    const invalid = memoryStorage({
+      [EXPORT_SETTINGS_STORAGE_KEY]: JSON.stringify({ ...DEFAULT_EXPORT_SETTINGS, quality: "8k" }),
+    });
+    expect(readExportSettings(invalid)).toEqual(DEFAULT_EXPORT_SETTINGS);
+  });
+
+  it("clears the saved choices when defaults are restored", () => {
+    const storage = memoryStorage();
+    writeExportSettings(storage, { ...DEFAULT_EXPORT_SETTINGS, quality: "720p" });
+    clearExportSettings(storage);
+
+    expect(storage.read(EXPORT_SETTINGS_STORAGE_KEY)).toBe(null);
+    expect(readExportSettings(storage)).toEqual(DEFAULT_EXPORT_SETTINGS);
+  });
+});
+
+describe("lyric SRT export", () => {
+  const lines = buildCodeLines([
+    { text: "Salom", start: 1, end: 1.4 },
+    { text: "dunyo", start: 3, end: 3.4 },
+  ]);
+
+  it("uses edited lyric text and timings", () => {
+    const srt = buildLyricSrt(lines, { audioDuration: 6 });
+
+    expect(srt).toContain("00:00:01,000 --> 00:00:03,000");
+    expect(srt).toContain("Salom");
+    expect(srt).toContain("00:00:03,000 --> 00:00:06,000");
+    expect(srt.endsWith("\n")).toBe(true);
+  });
+
+  it("shifts every cue by the opening card duration", () => {
+    const srt = buildLyricSrt(lines, { openingOffset: 2, audioDuration: 6 });
+
+    expect(srt.startsWith("1\n00:00:03,000 --> 00:00:05,000")).toBe(true);
+    expect(srt).toContain("00:00:05,000 --> 00:00:08,000");
+  });
+
+  it("returns an empty string when there is nothing to export", () => {
+    expect(buildLyricSrt([], { audioDuration: 4 })).toBe("");
+  });
+});
+
+describe("lyric timing history", () => {
+  const first = buildCodeLines([{ text: "bir", start: 0, end: 0.4 }]);
+  const second = buildCodeLines([{ text: "bir", start: 1, end: 1.4 }]);
+
+  it("undoes and redoes start-time adjustments", () => {
+    const history = pushTimingHistory(createTimingHistory(), first);
+
+    expect(canUndoTiming(history)).toBe(true);
+    expect(canRedoTiming(history)).toBe(false);
+
+    const undone = undoLyricTiming(history, second);
+    expect(undone?.lines).toBe(first);
+    expect(canRedoTiming(undone!.history)).toBe(true);
+
+    const redone = redoLyricTiming(undone!.history, undone!.lines);
+    expect(redone?.lines).toBe(second);
+    expect(canUndoTiming(redone!.history)).toBe(true);
+  });
+
+  it("clears the redo branch after a new edit", () => {
+    const undone = undoLyricTiming(pushTimingHistory(createTimingHistory(), first), second)!;
+    const edited = pushTimingHistory(undone.history, undone.lines);
+
+    expect(canRedoTiming(edited)).toBe(false);
+    expect(edited.past).toHaveLength(1);
+  });
+
+  it("does nothing when there is no history", () => {
+    expect(undoLyricTiming(createTimingHistory(), first)).toBe(null);
+    expect(redoLyricTiming(createTimingHistory(), first)).toBe(null);
   });
 });
