@@ -130,7 +130,6 @@ import {
 } from "@/components/ui/dialog";
 import { GlassButton } from "@/components/liquid-glass/glass-button";
 import { cn } from "@/lib/utils";
-import { JustEditStudio } from "@/components/justedit/JustEditStudio";
 import { TextStudio } from "./TextStudio";
 
 type Step = "decode" | "subtitles" | "render";
@@ -332,17 +331,16 @@ function lineText(line: CodeLine): string {
   return line.pieces.map((piece) => piece.chars.join("")).join("");
 }
 
-type StudioMode = "song" | "text" | "edit";
+type StudioMode = "song" | "text";
 
 export function Studio({ status }: { status: StudioStatus }) {
   const [mode, setMode] = useState<StudioMode>("song");
   return (
     <div className="flex flex-col gap-4">
-      <div role="group" aria-label="Video yaratish usuli" className="grid grid-cols-3 gap-1 rounded-xl border border-border bg-muted/45 p-1">
+      <div role="group" aria-label="Video yaratish usuli" className="grid grid-cols-2 gap-1 rounded-xl border border-border bg-muted/45 p-1">
         {([
           { id: "song", label: "Qo‘shiqdan video" },
           { id: "text", label: "Subtitrli Video" },
-          { id: "edit", label: "Video tahrirlash" },
         ] as const).map((option) => (
           <button
             key={option.id}
@@ -363,9 +361,6 @@ export function Studio({ status }: { status: StudioStatus }) {
       </div>
       <div hidden={mode !== "text"}>
         <TextStudio />
-      </div>
-      <div hidden={mode !== "edit"}>
-        <JustEditStudio status={status} />
       </div>
     </div>
   );
