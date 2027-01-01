@@ -2,6 +2,15 @@ import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
 import { createMediaUploadTicket, deleteTemporaryMedia, loginAdmin, logoutAdmin, readAdminOverview, readStatus, sendSavedProjectVideoToTelegram, sendUploadedVideoToTelegram, setupTelegramBot, transcribeUploadedAudio } from "./studio.server";
 import {
+  beginAdminFaceIdEnrollment as beginFaceIdEnrollment,
+  beginAdminFaceIdLogin as beginFaceIdLogin,
+  completeAdminFaceIdEnrollment,
+  completeAdminFaceIdLogin,
+  listAdminFaceIdDevices as listFaceIdDevices,
+  readAdminFaceIdStatus,
+  removeAdminFaceIdDevice,
+} from "./admin-faceid.server";
+import {
   cleanupUncommittedProjectAssets,
   createSavedProjectAssetPath,
   deleteSavedProject,
@@ -87,6 +96,77 @@ export const adminLogout = createServerFn({ method: "POST" }).handler(async () =
   await logoutAdmin();
   return { ok: true as const };
 });
+
+export const getAdminFaceIdStatus = createServerFn({ method: "GET" }).handler(async () =>
+  readAdminFaceIdStatus(),
+);
+
+export const getAdminFaceIdDevices = createServerFn({ method: "GET" }).handler(async () => {
+  try {
+    return await listFaceIdDevices();
+  } catch (error) {
+    console.error("[faceid] devices failed", error);
+    return { ok: false as const, error: "Face ID qurilmalarini yuklab bo‘lmadi." };
+  }
+});
+
+export const beginAdminFaceIdEnrollment = createServerFn({ method: "POST" }).handler(async () => {
+  try {
+    return await beginFaceIdEnrollment();
+  } catch (error) {
+    console.error("[faceid] enrollment start failed", error);
+    return { ok: false as const, error: "Face ID sozlamasini boshlab bo‘lmadi." };
+  }
+});
+
+export const finishAdminFaceIdEnrollment = createServerFn({ method: "POST" })
+  .inputValidator((data: unknown) =>
+    z
+      .object({
+        response: z.unknown(),
+        deviceName: z.string().max(80).optional(),
+      })
+      .parse(data),
+  )
+  .handler(async ({ data }) => {
+    try {
+      return await completeAdminFaceIdEnrollment(data);
+    } catch (error) {
+      console.error("[faceid] enrollment finish failed", error);
+      return { ok: false as const, error: "Face ID tasdiqlanmadi. Qayta urinib ko‘ring." };
+    }
+  });
+
+export const beginAdminFaceIdLogin = createServerFn({ method: "POST" }).handler(async () => {
+  try {
+    return await beginFaceIdLogin();
+  } catch (error) {
+    console.error("[faceid] login start failed", error);
+    return { ok: false as const, error: "Face ID bilan kirishni boshlab bo‘lmadi." };
+  }
+});
+
+export const finishAdminFaceIdLogin = createServerFn({ method: "POST" })
+  .inputValidator((data: unknown) => z.object({ response: z.unknown() }).parse(data))
+  .handler(async ({ data }) => {
+    try {
+      return await completeAdminFaceIdLogin(data);
+    } catch (error) {
+      console.error("[faceid] login finish failed", error);
+      return { ok: false as const, error: "Face ID tasdiqlanmadi. Qayta urinib ko‘ring." };
+    }
+  });
+
+export const deleteAdminFaceIdDevice = createServerFn({ method: "POST" })
+  .inputValidator((data: unknown) => z.object({ id: z.string().uuid() }).parse(data))
+  .handler(async ({ data }) => {
+    try {
+      return await removeAdminFaceIdDevice(data.id);
+    } catch (error) {
+      console.error("[faceid] device delete failed", error);
+      return { ok: false as const, error: "Face ID qurilmasini o‘chirib bo‘lmadi." };
+    }
+  });
 
 export const sendToTelegram = createServerFn({ method: "POST" })
   .inputValidator((data: unknown) => z.object({

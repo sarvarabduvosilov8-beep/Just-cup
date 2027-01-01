@@ -146,7 +146,14 @@ export async function sendUploadedVideoToTelegram(input: {
   }
 }
 
-function sessionConfig() {
+export type AdminSessionData = {
+  admin?: boolean;
+  faceIdChallenge?: string;
+  faceIdFlow?: "enroll" | "login" | "";
+  faceIdChallengeAt?: number;
+};
+
+export function adminSessionConfig() {
   const password = process.env["SESSION_SECRET"];
   if (!password) throw new Error("SESSION_SECRET is not set");
   return {
@@ -188,7 +195,7 @@ async function bump(key: string): Promise<void> {
 }
 
 export async function isAdmin(): Promise<boolean> {
-  const session = await readSession<{ admin?: boolean }>(sessionConfig());
+  const session = await readSession<AdminSessionData>(adminSessionConfig());
   return session.data.admin === true;
 }
 
@@ -263,24 +270,32 @@ export async function readAdminOverviewForTelegram(userId: number): Promise<Admi
 
 export type LoginResult = { ok: true } | { ok: false; error: string };
 
+export async function loginAttemptsBlocked(): Promise<boolean> {
+  const attemptsKey = await visitorKey("login:");
+  return (await readCount(attemptsKey)) >= MAX_FAILED_LOGINS;
+}
+
+export async function recordFailedLogin(): Promise<void> {
+  await bump(await visitorKey("login:"));
+}
+
 export async function loginAdmin(password: string): Promise<LoginResult> {
   const expected = process.env["ADMIN_PASSWORD"];
   if (!expected) return { ok: false, error: "Admin paroli hali o‘rnatilmagan." };
-  const attemptsKey = await visitorKey("login:");
-  if ((await readCount(attemptsKey)) >= MAX_FAILED_LOGINS) {
+  if (await loginAttemptsBlocked()) {
     return { ok: false, error: "Juda ko‘p noto‘g‘ri urinish. Ertaga qayta urinib ko‘ring." };
   }
   if (!sameText(await sha256(password), await sha256(expected))) {
-    await bump(attemptsKey);
+    await recordFailedLogin();
     return { ok: false, error: "Parol noto‘g‘ri." };
   }
-  const session = await readSession<{ admin?: boolean }>(sessionConfig());
+  const session = await readSession<AdminSessionData>(adminSessionConfig());
   await session.update({ admin: true });
   return { ok: true };
 }
 
 export async function logoutAdmin(): Promise<void> {
-  const session = await readSession<{ admin?: boolean }>(sessionConfig());
+  const session = await readSession<AdminSessionData>(adminSessionConfig());
   await session.clear();
 }
 

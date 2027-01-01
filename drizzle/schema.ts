@@ -67,3 +67,20 @@ export const studioTextVideos = pgTable(
   },
   (table) => [index("studio_text_videos_owner_updated_idx").on(table.ownerKey, table.updatedAt)],
 );
+
+export const adminPasskeys = pgTable(
+  "admin_passkeys",
+  {
+    id: uuid("id").primaryKey(),
+    credentialId: text("credential_id").notNull().unique(),
+    publicKey: text("public_key").notNull(),
+    counter: integer("counter").notNull().default(0),
+    transports: jsonb("transports").notNull().default([]),
+    deviceName: text("device_name").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "string" })
+      .notNull()
+      .defaultNow(),
+    lastUsedAt: timestamp("last_used_at", { withTimezone: true, mode: "string" }),
+  },
+  (table) => [index("admin_passkeys_created_at_idx").on(table.createdAt)],
+);

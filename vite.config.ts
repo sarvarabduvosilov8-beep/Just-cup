@@ -20,10 +20,5 @@ export default defineConfig({
   ],
   resolve: {
     dedupe: ["react", "react-dom"],
-    alias: [
-      // The Node entry (lib/index-node.js) requires the optional native "canvas" package.
-      // The browser build in lib/index.js is universal, so SSR and client share it.
-      { find: /^konva$/, replacement: "konva/lib/index.js" },
-    ],
   },
 });

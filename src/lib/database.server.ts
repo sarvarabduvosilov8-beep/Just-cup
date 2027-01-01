@@ -38,6 +38,26 @@ export type StudioTextVideoRecord = {
 
 export type StudioTextVideoInput = Omit<StudioTextVideoRecord, "updated_at">;
 
+export type AdminPasskeyRecord = {
+  id: string;
+  credential_id: string;
+  public_key: string;
+  counter: number;
+  transports: unknown;
+  device_name: string;
+  created_at: string;
+  last_used_at: string | null;
+};
+
+export type AdminPasskeyInput = {
+  id: string;
+  credentialId: string;
+  publicKey: string;
+  counter: number;
+  transports: string[];
+  deviceName: string;
+};
+
 type LegacyDailyUsageRecord = {
   visitor_key: string;
   day: string;
@@ -137,6 +157,22 @@ async function ensureSchema(): Promise<void> {
       await sql`
         CREATE INDEX IF NOT EXISTS studio_text_videos_owner_updated_idx
         ON public.studio_text_videos (owner_key, updated_at DESC)
+      `;
+      await sql`
+        CREATE TABLE IF NOT EXISTS public.admin_passkeys (
+          id uuid PRIMARY KEY,
+          credential_id text NOT NULL UNIQUE,
+          public_key text NOT NULL,
+          counter integer NOT NULL DEFAULT 0,
+          transports jsonb NOT NULL DEFAULT '[]'::jsonb,
+          device_name text NOT NULL,
+          created_at timestamptz NOT NULL DEFAULT now(),
+          last_used_at timestamptz
+        )
+      `;
+      await sql`
+        CREATE INDEX IF NOT EXISTS admin_passkeys_created_at_idx
+        ON public.admin_passkeys (created_at DESC)
       `;
     })().catch((error: unknown) => {
       schemaReady = undefined;
@@ -490,4 +526,66 @@ export async function deleteStudioTextVideoRecord(
     RETURNING render_path
   `;
   return (rows[0] as unknown as { render_path: string } | undefined) ?? null;
+}
+
+export async function listAdminPasskeyRecords(): Promise<AdminPasskeyRecord[]> {
+  await ensureSchema();
+  const rows = await database()`
+    SELECT
+      id, credential_id, public_key, counter, transports, device_name,
+      created_at::text AS created_at, last_used_at::text AS last_used_at
+    FROM public.admin_passkeys
+    ORDER BY created_at DESC
+    LIMIT 20
+  `;
+  return rows as unknown as AdminPasskeyRecord[];
+}
+
+export async function findAdminPasskeyRecord(credentialId: string): Promise<AdminPasskeyRecord | null> {
+  await ensureSchema();
+  const rows = await database()`
+    SELECT
+      id, credential_id, public_key, counter, transports, device_name,
+      created_at::text AS created_at, last_used_at::text AS last_used_at
+    FROM public.admin_passkeys
+    WHERE credential_id = ${credentialId}
+    LIMIT 1
+  `;
+  return (rows[0] as unknown as AdminPasskeyRecord | undefined) ?? null;
+}
+
+export async function createAdminPasskeyRecord(input: AdminPasskeyInput): Promise<AdminPasskeyRecord> {
+  await ensureSchema();
+  const rows = await database()`
+    INSERT INTO public.admin_passkeys (id, credential_id, public_key, counter, transports, device_name)
+    VALUES (
+      ${input.id}::uuid, ${input.credentialId}, ${input.publicKey}, ${input.counter},
+      ${JSON.stringify(input.transports)}::jsonb, ${input.deviceName}
+    )
+    RETURNING
+      id, credential_id, public_key, counter, transports, device_name,
+      created_at::text AS created_at, last_used_at::text AS last_used_at
+  `;
+  const record = rows[0] as unknown as AdminPasskeyRecord | undefined;
+  if (!record) throw new Error("Face ID qurilmasi saqlanmadi. Qayta urinib ko‘ring.");
+  return record;
+}
+
+export async function updateAdminPasskeyCounter(id: string, counter: number): Promise<void> {
+  await ensureSchema();
+  await database()`
+    UPDATE public.admin_passkeys
+    SET counter = ${counter}, last_used_at = now()
+    WHERE id = ${id}::uuid
+  `;
+}
+
+export async function deleteAdminPasskeyRecord(id: string): Promise<boolean> {
+  await ensureSchema();
+  const rows = await database()`
+    DELETE FROM public.admin_passkeys
+    WHERE id = ${id}::uuid
+    RETURNING id
+  `;
+  return rows.length > 0;
 }
