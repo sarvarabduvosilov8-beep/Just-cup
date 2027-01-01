@@ -12,7 +12,7 @@ import {
   type WebAuthnCredential,
 } from "@simplewebauthn/server";
 import { isoBase64URL } from "@simplewebauthn/server/helpers";
-import { getRequestUrl, useSession } from "@tanstack/react-start/server";
+import { getRequestUrl, useSession as readSession } from "@tanstack/react-start/server";
 import {
   createAdminPasskeyRecord,
   deleteAdminPasskeyRecord,
@@ -104,7 +104,7 @@ async function saveChallenge(
   challenge: string,
   admin: boolean,
 ): Promise<void> {
-  const session = await useSession<AdminSessionData>(adminSessionConfig());
+  const session = await readSession<AdminSessionData>(adminSessionConfig());
   await session.update({
     admin,
     faceIdChallenge: challenge,
@@ -114,7 +114,7 @@ async function saveChallenge(
 }
 
 async function readChallenge(flow: "enroll" | "login"): Promise<string | null> {
-  const session = await useSession<AdminSessionData>(adminSessionConfig());
+  const session = await readSession<AdminSessionData>(adminSessionConfig());
   const data = session.data;
   if (!data.faceIdChallenge || data.faceIdFlow !== flow) return null;
   const at = typeof data.faceIdChallengeAt === "number" ? data.faceIdChallengeAt : 0;
@@ -123,7 +123,7 @@ async function readChallenge(flow: "enroll" | "login"): Promise<string | null> {
 }
 
 async function clearChallenge(admin: boolean): Promise<void> {
-  const session = await useSession<AdminSessionData>(adminSessionConfig());
+  const session = await readSession<AdminSessionData>(adminSessionConfig());
   await session.update({
     admin,
     faceIdChallenge: "",
@@ -264,7 +264,7 @@ export async function beginAdminFaceIdLogin(): Promise<FaceIdLoginStartResult> {
       userVerification: "required",
       timeout: 60_000,
     });
-    const session = await useSession<AdminSessionData>(adminSessionConfig());
+    const session = await readSession<AdminSessionData>(adminSessionConfig());
     await session.update({
       admin: session.data.admin === true,
       faceIdChallenge: options.challenge,
